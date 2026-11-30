@@ -1,0 +1,279 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  admin
+  director
+  accountant
+  manager
+  storekeeper
+
+  @@map("user_role")
+}
+
+enum PartnerType {
+  client
+  supplier
+
+  @@map("partner_type")
+}
+
+enum PaymentMethod {
+  cash
+  card
+  transfer
+
+  @@map("payment_method")
+}
+
+enum MovementType {
+  receipt
+  sale
+  transfer
+  inventory
+
+  @@map("movement_type")
+}
+
+enum FinanceType {
+  income
+  expense
+
+  @@map("finance_type")
+}
+
+model Category {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("categories")
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash")
+  role         UserRole
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("users")
+}
+
+model Product {
+  id           Int      @id @default(autoincrement())
+  sku          String   @unique
+  name         String
+  category     String
+  unit         String   @default("шт.")
+  purchasePrice Float   @map("purchase_price")
+  salePrice    Float    @map("sale_price")
+  minStock     Int      @default(0) @map("min_stock")
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  stock        Stock[]
+  purchaseItems PurchaseItem[]
+  saleItems    SaleItem[]
+  movements    Movement[]
+  transferItems StockTransferItem[]
+  inventoryItems InventoryCountItem[]
+
+  @@map("products")
+}
+
+model Warehouse {
+  id                    Int                   @id @default(autoincrement())
+  name                  String
+  address               String
+  responsible           String
+  stock                 Stock[]
+  sales                 Sale[]
+  purchases             Purchase[]
+  movements             Movement[]
+  sourceTransfers       StockTransfer[]       @relation("TransferSource")
+  destinationTransfers  StockTransfer[]       @relation("TransferDestination")
+  inventoryCounts       InventoryCount[]
+
+  @@map("warehouses")
+}
+
+model Stock {
+  productId   Int       @map("product_id")
+  warehouseId Int       @map("warehouse_id")
+  quantity    Int       @default(0)
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@id([productId, warehouseId])
+  @@map("stock")
+}
+
+model Partner {
+  id       Int          @id @default(autoincrement())
+  type     PartnerType
+  name     String
+  inn      String?
+  phone    String?
+  email    String?
+  sales    Sale[]       @relation("SaleClient")
+  purchases Purchase[]  @relation("PurchaseSupplier")
+
+  @@map("partners")
+}
+
+model Sale {
+  id          Int           @id @default(autoincrement())
+  number      String        @unique
+  clientId    Int?          @map("client_id")
+  warehouseId Int           @map("warehouse_id")
+  status      String        @default("completed")
+  total       Float
+  paidAmount  Float         @default(0) @map("paid_amount")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  client      Partner?      @relation("SaleClient", fields: [clientId], references: [id], onDelete: Restrict)
+  warehouse   Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  items       SaleItem[]
+  payments    SalePayment[]
+
+  @@map("sales")
+}
+
+model Purchase {
+  id          Int            @id @default(autoincrement())
+  number      String         @unique
+  supplierId  Int            @map("supplier_id")
+  warehouseId Int            @map("warehouse_id")
+  status      String         @default("draft")
+  total       Float
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  receivedAt  DateTime?      @map("received_at") @db.Timestamptz(3)
+  supplier    Partner        @relation("PurchaseSupplier", fields: [supplierId], references: [id], onDelete: Restrict)
+  warehouse   Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  items       PurchaseItem[]
+
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id        Int      @id @default(autoincrement())
+  purchaseId Int     @map("purchase_id")
+  productId Int      @map("product_id")
+  quantity  Int
+  price     Float
+  purchase  Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@map("purchase_items")
+}
+
+model SaleItem {
+  id        Int     @id @default(autoincrement())
+  saleId    Int     @map("sale_id")
+  productId Int     @map("product_id")
+  quantity  Int
+  price     Float
+  discount  Float   @default(0)
+  sale      Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@map("sale_items")
+}
+
+model SalePayment {
+  id        Int           @id @default(autoincrement())
+  saleId    Int           @map("sale_id")
+  amount    Float
+  method    PaymentMethod
+  reference String?
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  sale      Sale          @relation(fields: [saleId], references: [id], onDelete: Restrict)
+
+  @@map("sale_payments")
+}
+
+model Movement {
+  id          Int          @id @default(autoincrement())
+  type        MovementType
+  productId   Int          @map("product_id")
+  warehouseId Int          @map("warehouse_id")
+  quantity    Int
+  document    String
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  product     Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouse   Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([productId, warehouseId])
+  @@map("movements")
+}
+
+model StockTransfer {
+  id                    Int                 @id @default(autoincrement())
+  number                String              @unique
+  sourceWarehouseId     Int                 @map("source_warehouse_id")
+  destinationWarehouseId Int                @map("destination_warehouse_id")
+  status                String              @default("completed")
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  sourceWarehouse       Warehouse           @relation("TransferSource", fields: [sourceWarehouseId], references: [id], onDelete: Restrict)
+  destinationWarehouse  Warehouse           @relation("TransferDestination", fields: [destinationWarehouseId], references: [id], onDelete: Restrict)
+  items                 StockTransferItem[]
+
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id         Int          @id @default(autoincrement())
+  transferId Int          @map("transfer_id")
+  productId  Int          @map("product_id")
+  quantity   Int
+  transfer   StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product    Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@map("stock_transfer_items")
+}
+
+model InventoryCount {
+  id          Int                  @id @default(autoincrement())
+  number      String               @unique
+  warehouseId Int                  @map("warehouse_id")
+  status      String               @default("completed")
+  createdAt   DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  warehouse   Warehouse            @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  items       InventoryCountItem[]
+
+  @@map("inventory_counts")
+}
+
+model InventoryCountItem {
+  id                Int            @id @default(autoincrement())
+  inventoryCountId  Int            @map("inventory_count_id")
+  productId         Int            @map("product_id")
+  expectedQuantity  Int            @map("expected_quantity")
+  countedQuantity   Int            @map("counted_quantity")
+  difference        Int
+  inventoryCount    InventoryCount @relation(fields: [inventoryCountId], references: [id], onDelete: Cascade)
+  product           Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@map("inventory_count_items")
+}
+
+model FinanceOperation {
+  id          Int        @id @default(autoincrement())
+  type        FinanceType
+  category    String
+  amount      Float
+  description String
+  document    String?
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt(sort: Desc)])
+  @@map("finance_operations")
+}

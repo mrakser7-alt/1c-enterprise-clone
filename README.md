@@ -21,7 +21,7 @@ React 19, TypeScript, Vite, Recharts, Node.js, Express, встроенный SQL
 
 ## Быстрый запуск
 
-Требуется Node.js 22.5 или новее.
+Требуется Node.js 22.12 или новее.
 
 ```bash
 npm install
@@ -39,6 +39,12 @@ API: `http://localhost:4000/api`
 ```bash
 docker compose up
 ```
+
+## PostgreSQL и Prisma (переходная конфигурация)
+
+`backend/prisma/schema.prisma` описывает схему PostgreSQL и связи учётных сущностей. Для подготовки базы скопируйте `.env.example` в `.env`, задайте уникальный `POSTGRES_PASSWORD`, затем запустите PostgreSQL: `docker-compose -f docker-compose.postgres.yml up -d`. Команды Prisma запускаются из папки `backend`: `npm run db:validate`, `npm run db:generate`, затем `npm run db:migrate:deploy`. Значение `DATABASE_URL` должно соответствовать параметрам PostgreSQL из `.env`.
+
+Текущие REST-обработчики и API-тесты пока продолжают работать через SQLite. PostgreSQL-схема и миграции добавлены для следующего шага перехода; этот compose-файл сам по себе ещё не переключает API на PostgreSQL.
 
 ## Авторизация и роли
 
