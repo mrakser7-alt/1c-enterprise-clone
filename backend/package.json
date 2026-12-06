@@ -11,7 +11,8 @@
     "start": "node dist/index.js",
     "db:validate": "prisma validate",
     "db:generate": "prisma generate",
-    "db:migrate:deploy": "prisma migrate deploy"
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:import-sqlite": "node scripts/import-sqlite.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
