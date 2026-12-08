@@ -44,7 +44,7 @@ docker compose up
 
 `backend/prisma/schema.prisma` описывает схему PostgreSQL и связи учётных сущностей. Для подготовки базы скопируйте `.env.example` в `.env`, задайте уникальный `POSTGRES_PASSWORD`, затем запустите PostgreSQL: `docker-compose -f docker-compose.postgres.yml up -d`. Команды Prisma запускаются из папки `backend`: `npm run db:validate`, `npm run db:generate`, затем `npm run db:migrate:deploy`. Значение `DATABASE_URL` должно соответствовать параметрам PostgreSQL из `.env`.
 
-Текущие REST-обработчики и API-тесты пока продолжают работать через SQLite. После применения Prisma-миграций можно перенести существующую SQLite-базу в пустую PostgreSQL-базу командой `DATABASE_URL=... SOURCE_SQLITE_PATH=... npm run db:import-sqlite -w backend`. Импорт выполняется одной транзакцией и останавливается, если целевые учётные таблицы уже содержат строки. Он не переключает API на PostgreSQL; подключение обработчиков будет завершено отдельным шагом.
+При заданном `DATABASE_URL` backend подключает Prisma к PostgreSQL для состояния `/api/health`, входа и создания пользователей, а также CRUD категорий, товаров, складов и контрагентов. Неперенесённые разделы возвращают `503`, не обращаясь к локальной SQLite-базе. Без `DATABASE_URL` сохраняется локальный SQLite-режим для разработки и текущих API-тестов. Для переноса данных примените Prisma-миграции, затем запустите `DATABASE_URL=... SOURCE_SQLITE_PATH=... npm run db:import-sqlite -w backend`. Импорт проходит одной транзакцией и отказывается писать в непустую целевую базу. Полный перевод складских документов, продаж и отчётов на PostgreSQL ещё выполняется.
 
 ## Авторизация и роли
 

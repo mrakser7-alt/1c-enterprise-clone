@@ -40,6 +40,7 @@ try {
       for (const row of rows) {
         const values = columns.map((column) => {
           const value = row[column];
+          if (table === "users" && column === "email" && typeof value === "string") return value.trim().toLowerCase();
           return (column === "active" && value !== null) ? Boolean(value) : value;
         });
         await target.query(insert, values);

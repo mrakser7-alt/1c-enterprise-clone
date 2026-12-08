@@ -4,6 +4,7 @@ import { compare, hash } from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 import { db } from "./db.js";
+import { prisma } from "./prisma.js";
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -23,7 +24,14 @@ class ApiError extends Error {
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 
-app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "enterprise-api" }));
+app.get("/api/health", async (_req, res) => {
+  try {
+    if (prisma) await prisma.$queryRaw`SELECT 1`;
+    res.json({ status: "ok", service: "enterprise-api", database: prisma ? "postgresql" : "sqlite" });
+  } catch {
+    res.status(503).json({ status: "error", service: "enterprise-api", database: "unavailable" });
+  }
+});
 
 const loginSchema = z.object({
   email: z.string().email().max(254),
@@ -33,9 +41,12 @@ const loginSchema = z.object({
 app.post("/api/auth/login", async (req, res, next) => {
   try {
     const { email, password } = loginSchema.parse(req.body);
-    const user = db.prepare("SELECT id, email, name, password_hash, role FROM users WHERE email = ? AND active = 1")
-      .get(email.trim()) as { id: number; email: string; name: string; password_hash: string; role: Role } | undefined;
-    if (!user || !(await compare(password, user.password_hash))) {
+    const user = prisma
+      ? await prisma.user.findFirst({ where: { email: email.trim().toLowerCase(), active: true } })
+      : db.prepare("SELECT id, email, name, password_hash, role FROM users WHERE email = ? AND active = 1")
+        .get(email.trim()) as { id: number; email: string; name: string; password_hash: string; role: Role } | undefined;
+    const passwordHash = user && ("passwordHash" in user ? user.passwordHash : user.password_hash);
+    if (!user || !passwordHash || !(await compare(password, passwordHash))) {
       res.status(401).json({ error: "Неверный email или пароль" });
       return;
     }
@@ -64,6 +75,17 @@ app.use("/api", async (req: AuthRequest, res, next) => {
   } catch {
     res.status(401).json({ error: "Сессия недействительна или истекла" });
   }
+});
+
+app.use("/api", (req, res, next) => {
+  if (!prisma) return next();
+  const allowed = req.path === "/health" || req.path === "/auth/login" || req.path === "/auth/me" || req.path === "/auth/users" ||
+    /^\/(categories|warehouses|products|partners)(\/\d+)?$/.test(req.path);
+  if (!allowed) {
+    res.status(503).json({ error: "Этот раздел ещё не подключён к PostgreSQL" });
+    return;
+  }
+  next();
 });
 
 app.get("/api/auth/me", (req: AuthRequest, res) => {
@@ -110,7 +132,22 @@ const partnerSchema = z.object({
   email: z.union([z.string().email().max(254), z.literal("")]).optional().default("")
 });
 
+function productToApi(product: { id: number; sku: string; name: string; category: string; unit: string; purchasePrice: number; salePrice: number; minStock: number; active: boolean; stock?: Array<{ quantity: number }> }) {
+  return {
+    id: product.id, sku: product.sku, name: product.name, category: product.category, unit: product.unit,
+    purchase_price: product.purchasePrice, sale_price: product.salePrice, min_stock: product.minStock,
+    active: Number(product.active), ...(product.stock ? { stock: product.stock.reduce((sum, row) => sum + row.quantity, 0) } : {})
+  };
+}
+
 function handleWriteError(error: unknown, next: NextFunction, res: Response) {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = error.code;
+    if (code === "P2002" || code === "P2003") {
+      res.status(409).json({ error: code === "P2002" ? "Запись с таким значением уже существует" : "Запись используется в документах и не может быть удалена" });
+      return;
+    }
+  }
   if (error instanceof Error && (error.message.includes("UNIQUE constraint failed") || error.message.includes("FOREIGN KEY constraint failed"))) {
     res.status(error.message.includes("UNIQUE") ? 409 : 409).json({ error: error.message.includes("UNIQUE") ? "Запись с таким значением уже существует" : "Запись используется в документах и не может быть удалена" });
     return;
@@ -118,48 +155,88 @@ function handleWriteError(error: unknown, next: NextFunction, res: Response) {
   next(error);
 }
 
-app.get("/api/categories", allowRoles("admin", "director", "manager", "storekeeper"), (_req, res) => {
+app.get("/api/categories", allowRoles("admin", "director", "manager", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try { res.json(await prisma.category.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } })); }
+    catch (error) { next(error); }
+    return;
+  }
   res.json(db.prepare("SELECT id, name FROM categories ORDER BY name").all());
 });
 
-app.post("/api/categories", allowRoles("admin", "director", "manager"), (req, res, next) => {
+app.post("/api/categories", allowRoles("admin", "director", "manager"), async (req, res, next) => {
   try {
     const { name } = categorySchema.parse(req.body);
+    if (prisma) {
+      const row = await prisma.category.create({ data: { name } });
+      res.status(201).json(row);
+      return;
+    }
     const result = db.prepare("INSERT INTO categories (name) VALUES (?)").run(name);
     res.status(201).json({ id: Number(result.lastInsertRowid), name });
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.patch("/api/categories/:id", allowRoles("admin", "director", "manager"), (req, res, next) => {
+app.patch("/api/categories/:id", allowRoles("admin", "director", "manager"), async (req, res, next) => {
   try {
     const { name } = categorySchema.parse(req.body);
+    if (prisma) {
+      const result = await prisma.category.updateMany({ where: { id: Number(req.params.id) }, data: { name } });
+      if (!result.count) { res.status(404).json({ error: "Категория не найдена" }); return; }
+      res.json({ id: Number(req.params.id), name });
+      return;
+    }
     const result = db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(name, Number(req.params.id));
     if (!result.changes) { res.status(404).json({ error: "Категория не найдена" }); return; }
     res.json({ id: Number(req.params.id), name });
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.delete("/api/categories/:id", allowRoles("admin"), (req, res) => {
+app.delete("/api/categories/:id", allowRoles("admin"), async (req, res, next) => {
+  if (prisma) {
+    try {
+      const result = await prisma.category.deleteMany({ where: { id: Number(req.params.id) } });
+      if (!result.count) { res.status(404).json({ error: "Категория не найдена" }); return; }
+      res.status(204).end();
+    } catch (error) { next(error); }
+    return;
+  }
   const result = db.prepare("DELETE FROM categories WHERE id = ?").run(Number(req.params.id));
   if (!result.changes) { res.status(404).json({ error: "Категория не найдена" }); return; }
   res.status(204).end();
 });
 
-app.get("/api/warehouses", allowRoles("admin", "director", "manager", "storekeeper"), (_req, res) => {
+app.get("/api/warehouses", allowRoles("admin", "director", "manager", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try { res.json(await prisma.warehouse.findMany({ orderBy: { name: "asc" } })); }
+    catch (error) { next(error); }
+    return;
+  }
   res.json(db.prepare("SELECT id, name, address, responsible FROM warehouses ORDER BY name").all());
 });
 
-app.post("/api/warehouses", allowRoles("admin", "director", "storekeeper"), (req, res, next) => {
+app.post("/api/warehouses", allowRoles("admin", "director", "storekeeper"), async (req, res, next) => {
   try {
     const input = warehouseSchema.parse(req.body);
+    if (prisma) {
+      const row = await prisma.warehouse.create({ data: input });
+      res.status(201).json(row);
+      return;
+    }
     const result = db.prepare("INSERT INTO warehouses (name, address, responsible) VALUES (?, ?, ?)").run(input.name, input.address, input.responsible);
     res.status(201).json({ id: Number(result.lastInsertRowid), ...input });
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.patch("/api/warehouses/:id", allowRoles("admin", "director", "storekeeper"), (req, res, next) => {
+app.patch("/api/warehouses/:id", allowRoles("admin", "director", "storekeeper"), async (req, res, next) => {
   try {
     const input = warehouseSchema.parse(req.body);
+    if (prisma) {
+      const result = await prisma.warehouse.updateMany({ where: { id: Number(req.params.id) }, data: input });
+      if (!result.count) { res.status(404).json({ error: "Склад не найден" }); return; }
+      res.json({ id: Number(req.params.id), ...input });
+      return;
+    }
     const result = db.prepare("UPDATE warehouses SET name = ?, address = ?, responsible = ? WHERE id = ?")
       .run(input.name, input.address, input.responsible, Number(req.params.id));
     if (!result.changes) { res.status(404).json({ error: "Склад не найден" }); return; }
@@ -167,17 +244,33 @@ app.patch("/api/warehouses/:id", allowRoles("admin", "director", "storekeeper"),
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.delete("/api/warehouses/:id", allowRoles("admin"), (req, res, next) => {
+app.delete("/api/warehouses/:id", allowRoles("admin"), async (req, res, next) => {
   try {
+    if (prisma) {
+      const result = await prisma.warehouse.deleteMany({ where: { id: Number(req.params.id) } });
+      if (!result.count) { res.status(404).json({ error: "Склад не найден" }); return; }
+      res.status(204).end();
+      return;
+    }
     const result = db.prepare("DELETE FROM warehouses WHERE id = ?").run(Number(req.params.id));
     if (!result.changes) { res.status(404).json({ error: "Склад не найден" }); return; }
     res.status(204).end();
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.post("/api/products", allowRoles("admin", "director", "manager"), (req, res, next) => {
+app.post("/api/products", allowRoles("admin", "director", "manager"), async (req, res, next) => {
   try {
     const input = productSchema.parse(req.body);
+    if (prisma) {
+      const category = await prisma.category.findFirst({ where: { name: { equals: input.category, mode: "insensitive" } } });
+      if (!category) { res.status(400).json({ error: "Сначала создайте категорию товара" }); return; }
+      const row = await prisma.product.create({ data: {
+        sku: input.sku, name: input.name, category: input.category, unit: input.unit,
+        purchasePrice: input.purchase_price, salePrice: input.sale_price, minStock: input.min_stock
+      } });
+      res.status(201).json(productToApi(row));
+      return;
+    }
     const category = db.prepare("SELECT id FROM categories WHERE name = ? COLLATE NOCASE").get(input.category);
     if (!category) { res.status(400).json({ error: "Сначала создайте категорию товара" }); return; }
     const result = db.prepare(`INSERT INTO products (sku, name, category, unit, purchase_price, sale_price, min_stock)
@@ -187,10 +280,25 @@ app.post("/api/products", allowRoles("admin", "director", "manager"), (req, res,
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.patch("/api/products/:id", allowRoles("admin", "director", "manager"), (req, res, next) => {
+app.patch("/api/products/:id", allowRoles("admin", "director", "manager"), async (req, res, next) => {
   try {
     const input = productSchema.partial().parse(req.body);
     if (!Object.keys(input).length) { res.status(400).json({ error: "Передайте хотя бы одно поле" }); return; }
+    if (prisma) {
+      if (input.category && !await prisma.category.findFirst({ where: { name: { equals: input.category, mode: "insensitive" } } })) {
+        res.status(400).json({ error: "Категория не найдена" }); return;
+      }
+      const id = Number(req.params.id);
+      const result = await prisma.product.updateMany({ where: { id, active: true }, data: {
+        sku: input.sku, name: input.name, category: input.category, unit: input.unit,
+        purchasePrice: input.purchase_price, salePrice: input.sale_price, minStock: input.min_stock
+      } });
+      if (!result.count) { res.status(404).json({ error: "Товар не найден" }); return; }
+      const row = await prisma.product.findUnique({ where: { id } });
+      if (!row) { res.status(404).json({ error: "Товар не найден" }); return; }
+      res.json(productToApi(row));
+      return;
+    }
     if (input.category && !db.prepare("SELECT id FROM categories WHERE name = ? COLLATE NOCASE").get(input.category)) {
       res.status(400).json({ error: "Категория не найдена" }); return;
     }
@@ -202,24 +310,43 @@ app.patch("/api/products/:id", allowRoles("admin", "director", "manager"), (req,
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.delete("/api/products/:id", allowRoles("admin", "director"), (req, res) => {
+app.delete("/api/products/:id", allowRoles("admin", "director"), async (req, res, next) => {
+  if (prisma) {
+    try {
+      const result = await prisma.product.updateMany({ where: { id: Number(req.params.id), active: true }, data: { active: false } });
+      if (!result.count) { res.status(404).json({ error: "Товар не найден" }); return; }
+      res.status(204).end();
+    } catch (error) { next(error); }
+    return;
+  }
   const result = db.prepare("UPDATE products SET active = 0 WHERE id = ? AND active = 1").run(Number(req.params.id));
   if (!result.changes) { res.status(404).json({ error: "Товар не найден" }); return; }
   res.status(204).end();
 });
 
-app.post("/api/partners", allowRoles("admin", "director", "manager", "accountant"), (req, res, next) => {
+app.post("/api/partners", allowRoles("admin", "director", "manager", "accountant"), async (req, res, next) => {
   try {
     const input = partnerSchema.parse(req.body);
+    if (prisma) {
+      const row = await prisma.partner.create({ data: input });
+      res.status(201).json(row);
+      return;
+    }
     const result = db.prepare("INSERT INTO partners (type, name, inn, phone, email) VALUES (?, ?, ?, ?, ?)")
       .run(input.type, input.name, input.inn, input.phone, input.email);
     res.status(201).json({ id: Number(result.lastInsertRowid), ...input });
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.patch("/api/partners/:id", allowRoles("admin", "director", "manager", "accountant"), (req, res, next) => {
+app.patch("/api/partners/:id", allowRoles("admin", "director", "manager", "accountant"), async (req, res, next) => {
   try {
     const input = partnerSchema.parse(req.body);
+    if (prisma) {
+      const result = await prisma.partner.updateMany({ where: { id: Number(req.params.id) }, data: input });
+      if (!result.count) { res.status(404).json({ error: "Контрагент не найден" }); return; }
+      res.json({ id: Number(req.params.id), ...input });
+      return;
+    }
     const result = db.prepare("UPDATE partners SET type = ?, name = ?, inn = ?, phone = ?, email = ? WHERE id = ?")
       .run(input.type, input.name, input.inn, input.phone, input.email, Number(req.params.id));
     if (!result.changes) { res.status(404).json({ error: "Контрагент не найден" }); return; }
@@ -227,8 +354,14 @@ app.patch("/api/partners/:id", allowRoles("admin", "director", "manager", "accou
   } catch (error) { handleWriteError(error, next, res); }
 });
 
-app.delete("/api/partners/:id", allowRoles("admin", "director"), (req, res, next) => {
+app.delete("/api/partners/:id", allowRoles("admin", "director"), async (req, res, next) => {
   try {
+    if (prisma) {
+      const result = await prisma.partner.deleteMany({ where: { id: Number(req.params.id) } });
+      if (!result.count) { res.status(404).json({ error: "Контрагент не найден" }); return; }
+      res.status(204).end();
+      return;
+    }
     const result = db.prepare("DELETE FROM partners WHERE id = ?").run(Number(req.params.id));
     if (!result.changes) { res.status(404).json({ error: "Контрагент не найден" }); return; }
     res.status(204).end();
@@ -239,11 +372,17 @@ app.post("/api/auth/users", allowRoles("admin"), async (req, res, next) => {
   try {
     const input = createUserSchema.parse(req.body);
     const passwordHash = await hash(input.password, 12);
+    const email = input.email.trim().toLowerCase();
+    if (prisma) {
+      const user = await prisma.user.create({ data: { email, name: input.name, passwordHash, role: input.role } });
+      res.status(201).json({ id: user.id, email: user.email, name: user.name, role: user.role });
+      return;
+    }
     const result = db.prepare("INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)")
-      .run(input.email.trim(), input.name, passwordHash, input.role);
-    res.status(201).json({ id: Number(result.lastInsertRowid), email: input.email.trim(), name: input.name, role: input.role });
+      .run(email, input.name, passwordHash, input.role);
+    res.status(201).json({ id: Number(result.lastInsertRowid), email, name: input.name, role: input.role });
   } catch (error) {
-    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) {
+    if (error instanceof Error && (error.message.includes("UNIQUE constraint failed") || ("code" in error && error.code === "P2002"))) {
       res.status(409).json({ error: "Пользователь с таким email уже существует" });
       return;
     }
@@ -376,7 +515,14 @@ app.get("/api/reports", allowRoles("admin", "director", "accountant", "manager")
   });
 });
 
-app.get("/api/products", allowRoles("admin", "director", "accountant", "manager", "storekeeper"), (_req, res) => {
+app.get("/api/products", allowRoles("admin", "director", "accountant", "manager", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try {
+      const rows = await prisma.product.findMany({ where: { active: true }, include: { stock: { select: { quantity: true } } }, orderBy: { name: "asc" } });
+      res.json(rows.map(productToApi));
+    } catch (error) { next(error); }
+    return;
+  }
   const rows = db.prepare(`
     SELECT p.*, COALESCE(SUM(s.quantity), 0) AS stock
     FROM products p LEFT JOIN stock s ON s.product_id = p.id
@@ -399,8 +545,15 @@ app.get("/api/stock", allowRoles("admin", "director", "manager", "storekeeper"),
   res.json(rows);
 });
 
-app.get("/api/partners", allowRoles("admin", "director", "manager", "accountant"), (req, res) => {
+app.get("/api/partners", allowRoles("admin", "director", "manager", "accountant"), async (req, res, next) => {
   const type = req.query.type;
+  if (prisma) {
+    try {
+      const rows = await prisma.partner.findMany({ where: type === "client" || type === "supplier" ? { type } : undefined, orderBy: { name: "asc" } });
+      res.json(rows);
+    } catch (error) { next(error); }
+    return;
+  }
   const rows = type === "client" || type === "supplier"
     ? db.prepare("SELECT * FROM partners WHERE type = ? ORDER BY name").all(type)
     : db.prepare("SELECT * FROM partners ORDER BY name").all();
@@ -828,6 +981,10 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   }
   if (parserError?.type === "entity.too.large") {
     res.status(413).json({ error: "Размер запроса превышает допустимый предел" });
+    return;
+  }
+  if (error && typeof error === "object" && "code" in error && (error.code === "P2002" || error.code === "P2003")) {
+    res.status(409).json({ error: error.code === "P2002" ? "Запись с таким значением уже существует" : "Запись используется в документах и не может быть удалена" });
     return;
   }
   res.status(500).json({ error: "Внутренняя ошибка сервера" });
