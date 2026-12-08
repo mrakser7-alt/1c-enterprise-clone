@@ -9,4 +9,5 @@ dist/
 frontend/vite.config.js
 frontend/vite.config.d.ts
 backend/generated/
+backend/src/generated/prisma/
 !.env.example
