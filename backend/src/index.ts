@@ -4,7 +4,7 @@ import { compare, hash } from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 import { db } from "./db.js";
-import { prisma } from "./prisma.js";
+import { bootstrapPostgresAdmin, prisma } from "./prisma.js";
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -80,9 +80,11 @@ app.use("/api", async (req: AuthRequest, res, next) => {
 app.use("/api", (req, res, next) => {
   if (!prisma) return next();
   const allowed = req.path === "/health" || req.path === "/auth/login" || req.path === "/auth/me" || req.path === "/auth/users" ||
-    /^\/(categories|warehouses|products|partners)(\/\d+)?$/.test(req.path);
+    /^\/(categories|warehouses|products|partners)(\/\d+)?$/.test(req.path) ||
+    ["/purchases", "/sales", "/stock", "/movements", "/transfers", "/inventory-counts", "/finances", "/dashboard", "/reports"].includes(req.path) ||
+    /^\/(purchases|sales)\/\d+(\/receive|\/payments)$/.test(req.path);
   if (!allowed) {
-    res.status(503).json({ error: "Этот раздел ещё не подключён к PostgreSQL" });
+    res.status(404).json({ error: "Маршрут не найден" });
     return;
   }
   next();
@@ -143,8 +145,8 @@ function productToApi(product: { id: number; sku: string; name: string; category
 function handleWriteError(error: unknown, next: NextFunction, res: Response) {
   if (error && typeof error === "object" && "code" in error) {
     const code = error.code;
-    if (code === "P2002" || code === "P2003") {
-      res.status(409).json({ error: code === "P2002" ? "Запись с таким значением уже существует" : "Запись используется в документах и не может быть удалена" });
+    if (code === "P2002" || code === "P2003" || code === "P2034") {
+      res.status(409).json({ error: code === "P2002" ? "Запись с таким значением уже существует" : code === "P2003" ? "Запись используется в документах и не может быть удалена" : "Параллельная операция изменила остатки; повторите запрос" });
       return;
     }
   }
@@ -391,6 +393,31 @@ app.post("/api/auth/users", allowRoles("admin"), async (req, res, next) => {
 });
 
 app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager"), (_req, res) => {
+  if (prisma) {
+    void Promise.all([
+      prisma.financeOperation.aggregate({ where: { type: "income" }, _sum: { amount: true } }),
+      prisma.financeOperation.aggregate({ where: { type: "expense" }, _sum: { amount: true } }),
+      prisma.product.findMany({ where: { active: true }, include: { stock: true } }),
+      prisma.sale.findMany({ where: { status: "completed", createdAt: { gte: new Date(Date.now() - 6 * 24 * 60 * 60 * 1000) } }, select: { total: true, createdAt: true } })
+    ]).then(([income, expense, products, sales]) => {
+      const revenue = income._sum.amount ?? 0;
+      const expenses = expense._sum.amount ?? 0;
+      const stockValue = products.reduce((sum, product) => sum + product.stock.reduce((total, row) => total + row.quantity, 0) * product.purchasePrice, 0);
+      const lowStock = products.filter((product) => product.stock.reduce((total, row) => total + row.quantity, 0) <= product.minStock).length;
+      const byDay = new Map<string, number>();
+      const dayLabel = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", timeZone: "UTC" });
+      for (let ago = 6; ago >= 0; ago--) {
+        const date = new Date(Date.now() - ago * 24 * 60 * 60 * 1000);
+        byDay.set(date.toISOString().slice(0, 10), 0);
+      }
+      for (const sale of sales) {
+        const key = sale.createdAt.toISOString().slice(0, 10);
+        if (byDay.has(key)) byDay.set(key, (byDay.get(key) ?? 0) + sale.total);
+      }
+      res.json({ metrics: { revenue, profit: revenue - expenses, stockValue, lowStock }, salesByDay: [...byDay].map(([day, value]) => ({ day: dayLabel.format(new Date(`${day}T00:00:00.000Z`)), value })) });
+    }).catch(() => res.status(503).json({ error: "Не удалось получить данные PostgreSQL" }));
+    return;
+  }
   const revenue = db.prepare("SELECT COALESCE(SUM(amount), 0) AS value FROM finance_operations WHERE type = 'income'").get() as { value: number };
   const expenses = db.prepare("SELECT COALESCE(SUM(amount), 0) AS value FROM finance_operations WHERE type = 'expense'").get() as { value: number };
   const stockValue = db.prepare(`
@@ -432,7 +459,7 @@ const reportsPeriodSchema = z.object({
   message: "Укажите существующие даты, начало периода не может быть позже его окончания"
 });
 
-app.get("/api/reports", allowRoles("admin", "director", "accountant", "manager"), (req, res) => {
+app.get("/api/reports", allowRoles("admin", "director", "accountant", "manager"), async (req, res, next) => {
   const parsedPeriod = reportsPeriodSchema.safeParse(req.query);
   if (!parsedPeriod.success) {
     res.status(400).json({ error: "Укажите корректный период в формате ГГГГ-ММ-ДД" });
@@ -441,6 +468,57 @@ app.get("/api/reports", allowRoles("admin", "director", "accountant", "manager")
   const today = new Date().toISOString().slice(0, 10);
   const from = parsedPeriod.data.from ?? `${today.slice(0, 7)}-01`;
   const to = parsedPeriod.data.to ?? today;
+
+  if (prisma) {
+    try {
+      const fromDate = new Date(`${from}T00:00:00.000Z`);
+      const toDate = new Date(`${to}T23:59:59.999Z`);
+      const [sales, products, warehouses] = await prisma.$transaction([
+        prisma.sale.findMany({ where: { status: "completed", createdAt: { gte: fromDate, lte: toDate } }, include: { items: { include: { product: true } } } }),
+        prisma.product.findMany({ where: { active: true }, include: { stock: { include: { warehouse: true } } }, orderBy: { name: "asc" } }),
+        prisma.warehouse.findMany({ orderBy: { name: "asc" } })
+      ]);
+      const revenue = sales.reduce((sum, sale) => sum + sale.total, 0);
+      const received = sales.reduce((sum, sale) => sum + sale.paidAmount, 0);
+      const byDay = new Map<string, { revenue: number; received: number; salesCount: number }>();
+      const popular = new Map<number, { product: (typeof products)[number]; quantity: number; revenue: number; sales: Set<number> }>();
+      for (const sale of sales) {
+        const day = sale.createdAt.toISOString().slice(0, 10);
+        const row = byDay.get(day) ?? { revenue: 0, received: 0, salesCount: 0 };
+        row.revenue += sale.total; row.received += sale.paidAmount; row.salesCount++; byDay.set(day, row);
+        for (const item of sale.items) {
+          const current = popular.get(item.productId) ?? { product: products.find((candidate) => candidate.id === item.productId)!, quantity: 0, revenue: 0, sales: new Set<number>() };
+          if (!current.product) continue;
+          current.quantity += item.quantity;
+          current.revenue += item.quantity * item.price * (1 - item.discount / 100);
+          current.sales.add(sale.id);
+          popular.set(item.productId, current);
+        }
+      }
+      const productStock = products.map((product) => ({
+        product, total: product.stock.reduce((sum, row) => sum + row.quantity, 0)
+      }));
+      const stock = productStock.flatMap(({ product, total }) => warehouses.map((warehouse) => {
+        const row = product.stock.find((balance) => balance.warehouseId === warehouse.id);
+        return { productId: product.id, sku: product.sku, name: product.name, category: product.category,
+          warehouseId: warehouse.id, warehouse: warehouse.name, quantity: row?.quantity ?? 0, minStock: product.minStock,
+          purchasePrice: product.purchasePrice, totalQuantity: total, lowStock: total <= product.minStock };
+      }));
+      const stockUnits = productStock.reduce((sum, row) => sum + row.total, 0);
+      const stockSummary = { units: stockUnits, purchaseValue: productStock.reduce((sum, row) => sum + row.total * row.product.purchasePrice, 0),
+        lowStockCount: productStock.filter((row) => row.total <= row.product.minStock).length, productCount: products.length };
+      const stockByWarehouse = warehouses.map((warehouse) => {
+        const rows = products.flatMap((product) => product.stock.filter((balance) => balance.warehouseId === warehouse.id).map((balance) => ({ product, balance })));
+        return { warehouseId: warehouse.id, warehouse: warehouse.name, productCount: new Set(rows.map((row) => row.product.id)).size,
+          units: rows.reduce((sum, row) => sum + row.balance.quantity, 0), purchaseValue: rows.reduce((sum, row) => sum + row.balance.quantity * row.product.purchasePrice, 0) };
+      });
+      const popularProducts = [...popular.values()].filter((row) => row.product).sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue || a.product.name.localeCompare(b.product.name)).slice(0, 10)
+        .map((row) => ({ productId: row.product.id, sku: row.product.sku, name: row.product.name, quantitySold: row.quantity, revenue: Math.round(row.revenue * 100) / 100, salesCount: row.sales.size }));
+      const revenueByDay = [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, row]) => ({ day, revenue: Math.round(row.revenue * 100) / 100, received: Math.round(row.received * 100) / 100, salesCount: row.salesCount }));
+      res.json({ period: { from, to }, summary: { salesCount: sales.length, revenue, received, debt: Math.max(0, revenue - received), averageCheck: sales.length ? Math.round(revenue / sales.length * 100) / 100 : 0 }, revenueByDay, stockSummary, stockByWarehouse, stock, popularProducts });
+    } catch (error) { next(error); }
+    return;
+  }
 
   const summary = db.prepare(`SELECT COUNT(*) AS salesCount,
       COALESCE(SUM(s.total), 0) AS revenue,
@@ -532,7 +610,15 @@ app.get("/api/products", allowRoles("admin", "director", "accountant", "manager"
   res.json(rows);
 });
 
-app.get("/api/stock", allowRoles("admin", "director", "manager", "storekeeper"), (_req, res) => {
+app.get("/api/stock", allowRoles("admin", "director", "manager", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try {
+      const rows = await prisma.stock.findMany({ include: { product: true, warehouse: true }, orderBy: [{ product: { name: "asc" } }, { warehouse: { name: "asc" } }] });
+      res.json(rows.map((row) => ({ productId: row.productId, sku: row.product.sku, name: row.product.name, category: row.product.category,
+        warehouseId: row.warehouseId, warehouse: row.warehouse.name, quantity: row.quantity, minStock: row.product.minStock, purchasePrice: row.product.purchasePrice })));
+    } catch (error) { next(error); }
+    return;
+  }
   const rows = db.prepare(`
     SELECT s.product_id AS productId, p.sku, p.name, p.category,
            s.warehouse_id AS warehouseId, w.name AS warehouse,
@@ -560,9 +646,33 @@ app.get("/api/partners", allowRoles("admin", "director", "manager", "accountant"
   res.json(rows);
 });
 
-app.get("/api/movements", allowRoles("admin", "director", "manager", "storekeeper"), (req, res) => {
+app.get("/api/movements", allowRoles("admin", "director", "manager", "storekeeper"), async (req, res, next) => {
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
   const offset = Math.max(0, Number(req.query.offset) || 0);
+  if (prisma) {
+    try {
+      const where: Record<string, unknown> = {};
+      if (["receipt", "sale", "transfer", "inventory"].includes(String(req.query.type))) where.type = String(req.query.type);
+      for (const field of ["productId", "warehouseId"] as const) if (req.query[field] !== undefined) {
+        const id = Number(req.query[field]);
+        if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({ error: `Некорректный параметр ${field}` }); return; }
+        where[field] = id;
+      }
+      const dateFilter: { gte?: Date; lte?: Date } = {};
+      for (const field of ["from", "to"] as const) if (req.query[field] !== undefined) {
+        const day = String(req.query[field]);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) { res.status(400).json({ error: `Параметр ${field} должен иметь формат ГГГГ-ММ-ДД` }); return; }
+        dateFilter[field === "from" ? "gte" : "lte"] = new Date(`${day}T${field === "from" ? "00:00:00.000" : "23:59:59.999"}Z`);
+      }
+      if (Object.keys(dateFilter).length) where.createdAt = dateFilter;
+      const [total, rows] = await prisma.$transaction([
+        prisma.movement.count({ where }),
+        prisma.movement.findMany({ where, include: { product: { select: { name: true } }, warehouse: { select: { name: true } } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: offset, take: limit })
+      ]);
+      res.json({ items: rows.map((row) => ({ id: row.id, type: row.type, product: row.product.name, warehouse: row.warehouse.name, quantity: row.quantity, document: row.document, createdAt: row.createdAt })), total, limit, offset });
+    } catch (error) { next(error); }
+    return;
+  }
   const conditions: string[] = [];
   const params: Array<string | number> = [];
   if (["receipt", "sale", "transfer", "inventory"].includes(String(req.query.type))) {
@@ -610,7 +720,19 @@ const transferSchema = z.object({
   message: "Склады отправления и назначения должны различаться"
 });
 
-app.get("/api/transfers", allowRoles("admin", "director", "manager", "storekeeper"), (_req, res) => {
+app.get("/api/transfers", allowRoles("admin", "director", "manager", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try {
+      const transfers = await prisma.stockTransfer.findMany({ include: { sourceWarehouse: true, destinationWarehouse: true, items: { include: { product: true } } }, orderBy: { createdAt: "desc" } });
+      res.json(transfers.map((transfer) => ({
+        id: transfer.id, number: transfer.number, sourceWarehouseId: transfer.sourceWarehouseId,
+        sourceWarehouse: transfer.sourceWarehouse.name, destinationWarehouseId: transfer.destinationWarehouseId,
+        destinationWarehouse: transfer.destinationWarehouse.name, status: transfer.status, createdAt: transfer.createdAt,
+        items: transfer.items.map((item) => ({ productId: item.productId, product: item.product.name, quantity: item.quantity }))
+      })));
+    } catch (error) { next(error); }
+    return;
+  }
   const rows = db.prepare(`SELECT t.id, t.number, t.source_warehouse_id AS sourceWarehouseId,
       source.name AS sourceWarehouse, t.destination_warehouse_id AS destinationWarehouseId,
       destination.name AS destinationWarehouse, t.status, t.created_at AS createdAt,
@@ -635,11 +757,53 @@ app.get("/api/transfers", allowRoles("admin", "director", "manager", "storekeepe
   res.json([...grouped.values()]);
 });
 
-app.post("/api/transfers", allowRoles("admin", "director", "storekeeper"), (req, res, next) => {
+app.post("/api/transfers", allowRoles("admin", "director", "storekeeper"), async (req, res, next) => {
   try {
     const input = transferSchema.parse(req.body);
     if (new Set(input.items.map((item) => item.productId)).size !== input.items.length) {
       res.status(400).json({ error: "Товар в перемещении указан более одного раза" }); return;
+    }
+    if (prisma) {
+      const number = `ПМ-${String(Date.now()).slice(-8)}`;
+      const result = await prisma.$transaction(async (tx) => {
+        const [source, destination] = await Promise.all([
+          tx.warehouse.findUnique({ where: { id: input.sourceWarehouseId } }),
+          tx.warehouse.findUnique({ where: { id: input.destinationWarehouseId } })
+        ]);
+        if (!source || !destination) throw new ApiError(400, "Укажите существующие склады");
+        const items: Array<{ productId: number; product: string; quantity: number }> = [];
+        for (const item of input.items) {
+          const product = await tx.product.findFirst({ where: { id: item.productId, active: true } });
+          if (!product) throw new ApiError(400, `Товар #${item.productId} не найден или архивирован`);
+          const changed = await tx.stock.updateMany({
+            where: { productId: item.productId, warehouseId: input.sourceWarehouseId, quantity: { gte: item.quantity } },
+            data: { quantity: { decrement: item.quantity } }
+          });
+          if (!changed.count) {
+            const balance = await tx.stock.findUnique({ where: { productId_warehouseId: { productId: item.productId, warehouseId: input.sourceWarehouseId } } });
+            throw new ApiError(409, `Недостаточно товара «${product.name}» на складе отправления: доступно ${balance?.quantity ?? 0}`);
+          }
+          await tx.stock.upsert({
+            where: { productId_warehouseId: { productId: item.productId, warehouseId: input.destinationWarehouseId } },
+            create: { productId: item.productId, warehouseId: input.destinationWarehouseId, quantity: item.quantity },
+            update: { quantity: { increment: item.quantity } }
+          });
+          items.push({ ...item, product: product.name });
+        }
+        const transfer = await tx.stockTransfer.create({ data: {
+          number, sourceWarehouseId: input.sourceWarehouseId, destinationWarehouseId: input.destinationWarehouseId,
+          items: { create: items.map(({ productId, quantity }) => ({ productId, quantity })) }
+        } });
+        for (const item of items) {
+          await tx.movement.createMany({ data: [
+            { type: "transfer", productId: item.productId, warehouseId: input.sourceWarehouseId, quantity: -item.quantity, document: number },
+            { type: "transfer", productId: item.productId, warehouseId: input.destinationWarehouseId, quantity: item.quantity, document: number }
+          ] });
+        }
+        return { id: transfer.id, number, sourceWarehouseId: input.sourceWarehouseId, destinationWarehouseId: input.destinationWarehouseId, status: "completed", items };
+      });
+      res.status(201).json(result);
+      return;
     }
     const source = db.prepare("SELECT id FROM warehouses WHERE id = ?").get(input.sourceWarehouseId);
     const destination = db.prepare("SELECT id FROM warehouses WHERE id = ?").get(input.destinationWarehouseId);
@@ -689,7 +853,18 @@ const inventoryCountSchema = z.object({
   items: z.array(z.object({ productId: z.number().int().positive(), countedQuantity: z.number().int().min(0).max(1_000_000) })).min(1).max(500)
 });
 
-app.get("/api/inventory-counts", allowRoles("admin", "director", "manager", "storekeeper"), (_req, res) => {
+app.get("/api/inventory-counts", allowRoles("admin", "director", "manager", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try {
+      const counts = await prisma.inventoryCount.findMany({ include: { warehouse: true, items: { include: { product: true } } }, orderBy: { createdAt: "desc" } });
+      res.json(counts.map((count) => ({
+        id: count.id, number: count.number, warehouseId: count.warehouseId, warehouse: count.warehouse.name,
+        status: count.status, createdAt: count.createdAt,
+        items: count.items.map((item) => ({ productId: item.productId, product: item.product.name, expectedQuantity: item.expectedQuantity, countedQuantity: item.countedQuantity, difference: item.difference }))
+      })));
+    } catch (error) { next(error); }
+    return;
+  }
   const rows = db.prepare(`SELECT c.id, c.number, c.warehouse_id AS warehouseId, w.name AS warehouse,
       c.status, c.created_at AS createdAt, i.product_id AS productId, p.name AS product,
       i.expected_quantity AS expectedQuantity, i.counted_quantity AS countedQuantity, i.difference
@@ -710,9 +885,46 @@ app.get("/api/inventory-counts", allowRoles("admin", "director", "manager", "sto
   res.json([...grouped.values()]);
 });
 
-app.post("/api/inventory-counts", allowRoles("admin", "director", "storekeeper"), (req, res, next) => {
+app.post("/api/inventory-counts", allowRoles("admin", "director", "storekeeper"), async (req, res, next) => {
   try {
     const input = inventoryCountSchema.parse(req.body);
+    if (prisma) {
+      if (new Set(input.items.map((item) => item.productId)).size !== input.items.length) {
+        res.status(400).json({ error: "Товар в инвентаризации указан более одного раза" }); return;
+      }
+      const number = `ИНВ-${String(Date.now()).slice(-8)}`;
+      const result = await prisma.$transaction(async (tx) => {
+        if (!await tx.warehouse.findUnique({ where: { id: input.warehouseId } })) throw new ApiError(400, "Склад не найден");
+        const prepared: Array<{ productId: number; product: string; existed: boolean; expectedQuantity: number; countedQuantity: number; difference: number }> = [];
+        for (const item of input.items) {
+          const product = await tx.product.findFirst({ where: { id: item.productId, active: true } });
+          if (!product) throw new ApiError(400, `Товар #${item.productId} не найден или архивирован`);
+          const balance = await tx.stock.findUnique({ where: { productId_warehouseId: { productId: item.productId, warehouseId: input.warehouseId } } });
+          const expectedQuantity = balance?.quantity ?? 0;
+          const difference = item.countedQuantity - expectedQuantity;
+          prepared.push({ productId: item.productId, product: product.name, existed: balance !== null, expectedQuantity, countedQuantity: item.countedQuantity, difference });
+        }
+        const count = await tx.inventoryCount.create({ data: {
+          number, warehouseId: input.warehouseId,
+          items: { create: prepared.map(({ productId, expectedQuantity, countedQuantity, difference }) => ({ productId, expectedQuantity, countedQuantity, difference })) }
+        } });
+        for (const item of prepared) {
+          if (item.existed) {
+            const changed = await tx.stock.updateMany({
+              where: { productId: item.productId, warehouseId: input.warehouseId, quantity: item.expectedQuantity },
+              data: { quantity: item.countedQuantity }
+            });
+            if (!changed.count) throw new ApiError(409, `Остаток товара «${item.product}» изменился во время инвентаризации; повторите её`);
+          } else {
+            await tx.stock.create({ data: { productId: item.productId, warehouseId: input.warehouseId, quantity: item.countedQuantity } });
+          }
+          if (item.difference !== 0) await tx.movement.create({ data: { type: "inventory", productId: item.productId, warehouseId: input.warehouseId, quantity: item.difference, document: number } });
+        }
+        return { id: count.id, number, warehouseId: input.warehouseId, status: "completed", items: prepared };
+      });
+      res.status(201).json(result);
+      return;
+    }
     if (!db.prepare("SELECT id FROM warehouses WHERE id = ?").get(input.warehouseId)) {
       res.status(400).json({ error: "Склад не найден" }); return;
     }
@@ -753,7 +965,12 @@ app.post("/api/inventory-counts", allowRoles("admin", "director", "storekeeper")
   }
 });
 
-app.get("/api/finances", allowRoles("admin", "director", "accountant"), (_req, res) => {
+app.get("/api/finances", allowRoles("admin", "director", "accountant"), async (_req, res, next) => {
+  if (prisma) {
+    try { res.json(await prisma.financeOperation.findMany({ orderBy: { createdAt: "desc" }, take: 50 })); }
+    catch (error) { next(error); }
+    return;
+  }
   const rows = db.prepare(`
     SELECT id, type, category, amount, description, document, created_at AS createdAt
     FROM finance_operations ORDER BY created_at DESC LIMIT 50
@@ -771,7 +988,19 @@ const purchaseSchema = z.object({
   })).min(1).max(200)
 });
 
-app.get("/api/purchases", allowRoles("admin", "director", "manager", "accountant", "storekeeper"), (_req, res) => {
+app.get("/api/purchases", allowRoles("admin", "director", "manager", "accountant", "storekeeper"), async (_req, res, next) => {
+  if (prisma) {
+    try {
+      const purchases = await prisma.purchase.findMany({ include: { supplier: true, warehouse: true, items: { include: { product: true } } }, orderBy: { createdAt: "desc" } });
+      res.json(purchases.map((purchase) => ({
+        id: purchase.id, number: purchase.number, supplierId: purchase.supplierId, supplier: purchase.supplier.name,
+        warehouseId: purchase.warehouseId, warehouse: purchase.warehouse.name, status: purchase.status,
+        total: purchase.total, createdAt: purchase.createdAt, receivedAt: purchase.receivedAt,
+        items: purchase.items.map((item) => ({ productId: item.productId, product: item.product.name, quantity: item.quantity, price: item.price }))
+      })));
+    } catch (error) { next(error); }
+    return;
+  }
   const purchases = db.prepare(`
     SELECT p.id, p.number, p.supplier_id AS supplierId, partner.name AS supplier,
            p.warehouse_id AS warehouseId, w.name AS warehouse, p.status, p.total,
@@ -789,9 +1018,25 @@ app.get("/api/purchases", allowRoles("admin", "director", "manager", "accountant
   res.json(purchases.map((purchase) => ({ ...purchase, items: items.all(purchase.id) })));
 });
 
-app.post("/api/purchases", allowRoles("admin", "director", "manager", "accountant"), (req, res, next) => {
+app.post("/api/purchases", allowRoles("admin", "director", "manager", "accountant"), async (req, res, next) => {
   try {
     const input = purchaseSchema.parse(req.body);
+    if (prisma) {
+      const supplier = await prisma.partner.findFirst({ where: { id: input.supplierId, type: "supplier" } });
+      if (!supplier) { res.status(400).json({ error: "Выберите существующего поставщика" }); return; }
+      if (!await prisma.warehouse.findUnique({ where: { id: input.warehouseId } })) { res.status(400).json({ error: "Склад не найден" }); return; }
+      for (const item of input.items) if (!await prisma.product.findFirst({ where: { id: item.productId, active: true } })) {
+        res.status(400).json({ error: `Товар #${item.productId} не найден или архивирован` }); return;
+      }
+      const total = input.items.reduce((sum, item) => sum + item.quantity * item.price, 0);
+      const number = `ПТ-${String(Date.now()).slice(-8)}`;
+      const purchase = await prisma.purchase.create({ data: {
+        number, supplierId: input.supplierId, warehouseId: input.warehouseId, total,
+        items: { create: input.items.map((item) => ({ productId: item.productId, quantity: item.quantity, price: item.price })) }
+      } });
+      res.status(201).json({ id: purchase.id, number, supplierId: input.supplierId, warehouseId: input.warehouseId, status: "draft", total, items: input.items });
+      return;
+    }
     const supplier = db.prepare("SELECT id FROM partners WHERE id = ? AND type = 'supplier'").get(input.supplierId);
     if (!supplier) { res.status(400).json({ error: "Выберите существующего поставщика" }); return; }
     const warehouse = db.prepare("SELECT id FROM warehouses WHERE id = ?").get(input.warehouseId);
@@ -819,10 +1064,31 @@ app.post("/api/purchases", allowRoles("admin", "director", "manager", "accountan
   }
 });
 
-app.post("/api/purchases/:id/receive", allowRoles("admin", "director", "manager", "storekeeper"), (req, res, next) => {
+app.post("/api/purchases/:id/receive", allowRoles("admin", "director", "manager", "storekeeper"), async (req, res, next) => {
   try {
     const purchaseId = Number(req.params.id);
     if (!Number.isSafeInteger(purchaseId) || purchaseId <= 0) { res.status(400).json({ error: "Некорректный номер закупки" }); return; }
+    if (prisma) {
+      const result = await prisma.$transaction(async (tx) => {
+        const purchase = await tx.purchase.findUnique({ where: { id: purchaseId }, include: { items: true } });
+        if (!purchase) throw new ApiError(404, "Закупка не найдена");
+        if (purchase.status !== "draft") throw new ApiError(409, "Поступление уже проведено");
+        if (!purchase.items.length) throw new ApiError(409, "В закупке нет товарных строк");
+        const claimed = await tx.purchase.updateMany({ where: { id: purchaseId, status: "draft" }, data: { status: "received", receivedAt: new Date() } });
+        if (!claimed.count) throw new ApiError(409, "Поступление уже проведено");
+        for (const item of purchase.items) {
+          await tx.stock.upsert({
+            where: { productId_warehouseId: { productId: item.productId, warehouseId: purchase.warehouseId } },
+            create: { productId: item.productId, warehouseId: purchase.warehouseId, quantity: item.quantity },
+            update: { quantity: { increment: item.quantity } }
+          });
+          await tx.movement.create({ data: { type: "receipt", productId: item.productId, warehouseId: purchase.warehouseId, quantity: item.quantity, document: purchase.number } });
+        }
+        return { id: purchase.id, number: purchase.number, status: "received", receivedItems: purchase.items.length };
+      });
+      res.json(result);
+      return;
+    }
     db.exec("BEGIN IMMEDIATE");
     try {
       const purchase = db.prepare("SELECT id, number, warehouse_id AS warehouseId, status FROM purchases WHERE id = ?")
@@ -863,7 +1129,20 @@ const paymentSchema = z.object({
   reference: z.string().trim().max(100).optional().default("")
 });
 
-app.get("/api/sales", allowRoles("admin", "director", "manager", "accountant"), (_req, res) => {
+app.get("/api/sales", allowRoles("admin", "director", "manager", "accountant"), async (_req, res, next) => {
+  if (prisma) {
+    try {
+      const sales = await prisma.sale.findMany({ include: { client: true, warehouse: true }, orderBy: { createdAt: "desc" } });
+      res.json(sales.map((sale) => ({
+        id: sale.id, number: sale.number, clientId: sale.clientId, client: sale.client?.name ?? "",
+        warehouseId: sale.warehouseId, warehouse: sale.warehouse.name, status: sale.status,
+        total: sale.total, paidAmount: sale.paidAmount, debt: Math.max(sale.total - sale.paidAmount, 0),
+        paymentStatus: sale.paidAmount >= sale.total ? "paid" : sale.paidAmount > 0 ? "partially_paid" : "unpaid",
+        createdAt: sale.createdAt
+      })));
+    } catch (error) { next(error); }
+    return;
+  }
   const rows = db.prepare(`
     SELECT s.id, s.number, s.client_id AS clientId, p.name AS client,
            s.warehouse_id AS warehouseId, w.name AS warehouse, s.status, s.total,
@@ -878,9 +1157,47 @@ app.get("/api/sales", allowRoles("admin", "director", "manager", "accountant"), 
   res.json(rows);
 });
 
-app.post("/api/sales", allowRoles("admin", "director", "manager"), (req, res, next) => {
+app.post("/api/sales", allowRoles("admin", "director", "manager"), async (req, res, next) => {
   try {
     const input = saleSchema.parse(req.body);
+    if (prisma) {
+      const number = `РН-${String(Date.now()).slice(-6)}`;
+      const result = await prisma.$transaction(async (tx) => {
+        const client = await tx.partner.findFirst({ where: { id: input.clientId, type: "client" } });
+        if (!client) throw new ApiError(400, "Клиент не найден");
+        if (!await tx.warehouse.findUnique({ where: { id: input.warehouseId } })) throw new ApiError(400, "Склад не найден");
+        const prepared: Array<{ productId: number; quantity: number; discount: number; price: number; name: string }> = [];
+        let total = 0;
+        for (const item of input.items) {
+          const product = await tx.product.findFirst({ where: { id: item.productId, active: true } });
+          if (!product) throw new ApiError(400, `Товар #${item.productId} не найден`);
+          const balance = await tx.stock.findUnique({ where: { productId_warehouseId: { productId: item.productId, warehouseId: input.warehouseId } } });
+          if (!balance || balance.quantity < item.quantity) throw new ApiError(409, `Недостаточно товара «${product.name}»: доступно ${balance?.quantity ?? 0}`);
+          total += product.salePrice * item.quantity * (1 - item.discount / 100);
+          prepared.push({ ...item, price: product.salePrice, name: product.name });
+        }
+        total = Math.round((total + Number.EPSILON) * 100) / 100;
+        if (input.initialPayment > total) throw new ApiError(400, "Первоначальная оплата не может превышать сумму продажи");
+        for (const item of prepared) {
+          const changed = await tx.stock.updateMany({
+            where: { productId: item.productId, warehouseId: input.warehouseId, quantity: { gte: item.quantity } },
+            data: { quantity: { decrement: item.quantity } }
+          });
+          if (!changed.count) throw new ApiError(409, `Остаток товара «${item.name}» изменился, повторите продажу`);
+        }
+        const sale = await tx.sale.create({ data: {
+          number, clientId: input.clientId, warehouseId: input.warehouseId, total, paidAmount: input.initialPayment,
+          items: { create: prepared.map(({ productId, quantity, discount, price }) => ({ productId, quantity, discount, price })) },
+          ...(input.initialPayment > 0 ? { payments: { create: { amount: input.initialPayment, method: input.paymentMethod } } } : {})
+        } });
+        for (const item of prepared) await tx.movement.create({ data: { type: "sale", productId: item.productId, warehouseId: input.warehouseId, quantity: -item.quantity, document: number } });
+        if (input.initialPayment > 0) await tx.financeOperation.create({ data: { type: "income", category: "Продажи", amount: input.initialPayment, description: "Оплата по реализации", document: number } });
+        return { id: sale.id, number, status: "completed", total, paidAmount: input.initialPayment,
+          debt: total - input.initialPayment, paymentStatus: input.initialPayment === total ? "paid" : input.initialPayment > 0 ? "partially_paid" : "unpaid" };
+      });
+      res.status(201).json(result);
+      return;
+    }
     if (!db.prepare("SELECT id FROM partners WHERE id = ? AND type = 'client'").get(input.clientId)) {
       res.status(400).json({ error: "Клиент не найден" }); return;
     }
@@ -930,19 +1247,43 @@ app.post("/api/sales", allowRoles("admin", "director", "manager"), (req, res, ne
   }
 });
 
-app.get("/api/sales/:id/payments", allowRoles("admin", "director", "accountant", "manager"), (req, res) => {
+app.get("/api/sales/:id/payments", allowRoles("admin", "director", "accountant", "manager"), async (req, res, next) => {
   const saleId = Number(req.params.id);
+  if (prisma) {
+    try {
+      const sale = await prisma.sale.findUnique({ where: { id: saleId }, select: { id: true } });
+      if (!sale) { res.status(404).json({ error: "Продажа не найдена" }); return; }
+      res.json(await prisma.salePayment.findMany({ where: { saleId }, orderBy: { createdAt: "desc" }, select: { id: true, amount: true, method: true, reference: true, createdAt: true } }));
+    } catch (error) { next(error); }
+    return;
+  }
   const sale = db.prepare("SELECT id FROM sales WHERE id = ?").get(saleId);
   if (!sale) { res.status(404).json({ error: "Продажа не найдена" }); return; }
   res.json(db.prepare(`SELECT id, amount, method, reference, created_at AS createdAt
     FROM sale_payments WHERE sale_id = ? ORDER BY created_at DESC`).all(saleId));
 });
 
-app.post("/api/sales/:id/payments", allowRoles("admin", "director", "manager", "accountant"), (req, res, next) => {
+app.post("/api/sales/:id/payments", allowRoles("admin", "director", "manager", "accountant"), async (req, res, next) => {
   try {
     const saleId = Number(req.params.id);
     if (!Number.isSafeInteger(saleId) || saleId <= 0) { res.status(400).json({ error: "Некорректный номер продажи" }); return; }
     const input = paymentSchema.parse(req.body);
+    if (prisma) {
+      const result = await prisma.$transaction(async (tx) => {
+        const sale = await tx.sale.findUnique({ where: { id: saleId } });
+        if (!sale) throw new ApiError(404, "Продажа не найдена");
+        const balance = Math.round((sale.total - sale.paidAmount + Number.EPSILON) * 100) / 100;
+        if (input.amount > balance) throw new ApiError(409, `Сумма платежа превышает долг ${balance.toFixed(2)}`);
+        const paidAmount = Math.round((sale.paidAmount + input.amount + Number.EPSILON) * 100) / 100;
+        const changed = await tx.sale.updateMany({ where: { id: saleId, paidAmount: sale.paidAmount }, data: { paidAmount } });
+        if (!changed.count) throw new ApiError(409, "Продажа одновременно изменена другим запросом; повторите платёж");
+        const payment = await tx.salePayment.create({ data: { saleId, amount: input.amount, method: input.method, reference: input.reference || null } });
+        await tx.financeOperation.create({ data: { type: "income", category: "Продажи", amount: input.amount, description: "Оплата по реализации", document: sale.number } });
+        return { id: payment.id, saleId, amount: input.amount, paidAmount, debt: Math.max(0, sale.total - paidAmount), paymentStatus: paidAmount >= sale.total ? "paid" : "partially_paid" };
+      });
+      res.status(201).json(result);
+      return;
+    }
     db.exec("BEGIN IMMEDIATE");
     try {
       const sale = db.prepare("SELECT number, total, paid_amount AS paidAmount FROM sales WHERE id = ?")
@@ -983,13 +1324,19 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(413).json({ error: "Размер запроса превышает допустимый предел" });
     return;
   }
-  if (error && typeof error === "object" && "code" in error && (error.code === "P2002" || error.code === "P2003")) {
-    res.status(409).json({ error: error.code === "P2002" ? "Запись с таким значением уже существует" : "Запись используется в документах и не может быть удалена" });
+  if (error && typeof error === "object" && "code" in error && (error.code === "P2002" || error.code === "P2003" || error.code === "P2034")) {
+    res.status(409).json({ error: error.code === "P2002" ? "Запись с таким значением уже существует" : error.code === "P2003" ? "Запись используется в документах и не может быть удалена" : "Параллельная операция изменила остатки; повторите запрос" });
     return;
   }
   res.status(500).json({ error: "Внутренняя ошибка сервера" });
 });
 
-app.listen(port, () => {
-  console.log(`Enterprise API: http://localhost:${port}/api`);
+async function start() {
+  await bootstrapPostgresAdmin();
+  app.listen(port, () => console.log(`Enterprise API: http://localhost:${port}/api`));
+}
+
+void start().catch((error) => {
+  console.error("Enterprise API failed to start", error);
+  process.exitCode = 1;
 });

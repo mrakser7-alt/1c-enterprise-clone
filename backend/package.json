@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "pretest": "npm run db:generate",
     "test": "node --import tsx --test test/*.test.mjs",
     "build": "npm run db:generate && tsc -p tsconfig.json",
     "typecheck": "npm run db:generate && tsc -p tsconfig.json --noEmit",
@@ -15,20 +16,20 @@
     "db:import-sqlite": "node scripts/import-sqlite.mjs"
   },
   "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
     "dotenv": "^17.4.2",
     "express": "^5.1.0",
     "jose": "^6.1.2",
+    "pg": "^8.23.1",
     "zod": "^4.1.12"
   },
   "devDependencies": {
-    "@prisma/adapter-pg": "^7.10.1",
-    "@prisma/client": "^7.10.1",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.5",
     "@types/node": "^24.10.1",
-    "pg": "^8.23.1",
     "prisma": "^7.10.1",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"

@@ -2,11 +2,15 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hash } from "bcryptjs";
+import { config } from "dotenv";
 
+config({ path: resolve(process.cwd(), "../.env") });
+const postgresMode = Boolean(process.env.DATABASE_URL);
 const dbPath = resolve(process.cwd(), process.env.DATABASE_PATH ?? "data/enterprise.db");
-mkdirSync(dirname(dbPath), { recursive: true });
+if (!postgresMode) mkdirSync(dirname(dbPath), { recursive: true });
 
-export const db = new DatabaseSync(dbPath);
+export const db = new DatabaseSync(postgresMode ? ":memory:" : dbPath);
+if (!postgresMode) {
 db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 
 db.exec(`
@@ -230,4 +234,5 @@ if (productsCount.count === 0) {
     db.exec("ROLLBACK");
     throw error;
   }
+}
 }

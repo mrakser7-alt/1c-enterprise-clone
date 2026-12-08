@@ -40,11 +40,13 @@ API: `http://localhost:4000/api`
 docker compose up
 ```
 
-## PostgreSQL и Prisma (переходная конфигурация)
+## PostgreSQL и Prisma
 
-`backend/prisma/schema.prisma` описывает схему PostgreSQL и связи учётных сущностей. Для подготовки базы скопируйте `.env.example` в `.env`, задайте уникальный `POSTGRES_PASSWORD`, затем запустите PostgreSQL: `docker-compose -f docker-compose.postgres.yml up -d`. Команды Prisma запускаются из папки `backend`: `npm run db:validate`, `npm run db:generate`, затем `npm run db:migrate:deploy`. Значение `DATABASE_URL` должно соответствовать параметрам PostgreSQL из `.env`.
+`backend/prisma/schema.prisma` описывает схему PostgreSQL и связи учётных сущностей. Для локальной проверки скопируйте `.env.example` в `.env`, задайте уникальные `POSTGRES_PASSWORD`, `JWT_SECRET`, `ADMIN_EMAIL` и `ADMIN_PASSWORD`, затем запустите `docker-compose -f docker-compose.postgres.yml up -d`. Команды Prisma из корня: `npm run db:validate -w backend`, `npm run db:generate -w backend`, `npm run db:migrate:deploy -w backend`.
 
-При заданном `DATABASE_URL` backend подключает Prisma к PostgreSQL для состояния `/api/health`, входа и создания пользователей, а также CRUD категорий, товаров, складов и контрагентов. Неперенесённые разделы возвращают `503`, не обращаясь к локальной SQLite-базе. Без `DATABASE_URL` сохраняется локальный SQLite-режим для разработки и текущих API-тестов. Для переноса данных примените Prisma-миграции, затем запустите `DATABASE_URL=... SOURCE_SQLITE_PATH=... npm run db:import-sqlite -w backend`. Импорт проходит одной транзакцией и отказывается писать в непустую целевую базу. Полный перевод складских документов, продаж и отчётов на PostgreSQL ещё выполняется.
+При заданном `DATABASE_URL` backend использует Prisma/PostgreSQL для входа, пользователей, справочников, товаров, остатков, закупок, продаж, платежей, перемещений, инвентаризаций, журнала движений, финансов и отчётов. Проверенные маршруты работают с одним PostgreSQL-хранилищем; локальная SQLite-база не инициализируется в этом режиме. Без `DATABASE_URL` сохраняется SQLite-режим для разработки. Для переноса существующих данных примените Prisma-миграции, затем запустите `DATABASE_URL=... SOURCE_SQLITE_PATH=... npm run db:import-sqlite -w backend`. Импорт проходит одной транзакцией и отказывается писать в непустую целевую базу. Новый API-маршрут нельзя считать подключённым к PostgreSQL, пока он явно не добавлен в PostgreSQL-режим.
+
+Production Compose собирает API и мигратор из `Dockerfile.api`: задайте в `.env` случайный URL-безопасный пароль PostgreSQL, `JWT_SECRET` минимум из 32 символов, `ADMIN_EMAIL`, уникальный `ADMIN_PASSWORD` минимум из 12 символов; затем выполните `docker-compose -f docker-compose.production.yml up --build -d`. Миграция завершается до запуска API. Сервисы публикуют порты только на `127.0.0.1`; внешний TLS и reverse proxy настраиваются отдельно.
 
 ## Авторизация и роли
 
@@ -107,7 +109,7 @@ npm run dev -w telegram-bot
 
 ```text
 frontend/      React-интерфейс
-backend/       REST API и SQLite
+backend/       REST API, SQLite для локальной разработки и PostgreSQL для production
 telegram-bot/  приватный бот без личных данных
 ```
 
