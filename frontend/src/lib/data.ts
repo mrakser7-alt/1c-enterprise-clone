@@ -35,6 +35,19 @@ export type Dashboard = {
   salesByDay: Array<{ day: string; value: number }>;
 };
 
+const demoDateTime = (daysAgo: number, hour: number, minute: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  date.setHours(hour, minute, 0, 0);
+  const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+  return `${day} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:00`;
+};
+const demoDayLabel = (daysAgo: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  return date.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" });
+};
+
 export const demoProducts: Product[] = [
   { id: 1, sku: "NB-001", name: "Ноутбук ProBook 15", category: "Электроника", unit: "шт.", purchase_price: 58900, sale_price: 74990, min_stock: 5, stock: 22 },
   { id: 2, sku: "MN-024", name: "Монитор 24″ IPS", category: "Электроника", unit: "шт.", purchase_price: 13200, sale_price: 17990, min_stock: 8, stock: 38 },
@@ -47,23 +60,23 @@ export const demoProducts: Product[] = [
 export const demoDashboard: Dashboard = {
   metrics: { revenue: 934120, profit: 286340, stockValue: 3275400, lowStock: 2 },
   salesByDay: [
-    { day: "14 ноя", value: 84000 }, { day: "15 ноя", value: 121000 },
-    { day: "16 ноя", value: 97000 }, { day: "17 ноя", value: 158000 },
-    { day: "18 ноя", value: 149980 }, { day: "19 ноя", value: 178430 },
-    { day: "20 ноя", value: 132600 }
+    { day: demoDayLabel(6), value: 84000 }, { day: demoDayLabel(5), value: 121000 },
+    { day: demoDayLabel(4), value: 97000 }, { day: demoDayLabel(3), value: 158000 },
+    { day: demoDayLabel(2), value: 149980 }, { day: demoDayLabel(1), value: 178430 },
+    { day: demoDayLabel(0), value: 132600 }
   ]
 };
 
 export const demoMovements: Movement[] = [
-  { id: 1, type: "transfer", product: "Клавиатура беспроводная", warehouse: "Розничный склад", quantity: 6, document: "Перемещение ПМ-00042", createdAt: "2026-11-20 10:05:00" },
-  { id: 2, type: "sale", product: "Монитор 24″ IPS", warehouse: "Основной склад", quantity: -2, document: "Реализация РН-00124", createdAt: "2026-11-19 13:15:00" },
-  { id: 3, type: "receipt", product: "Ноутбук ProBook 15", warehouse: "Основной склад", quantity: 10, document: "Поступление ПТ-00018", createdAt: "2026-11-18 09:30:00" }
+  { id: 1, type: "transfer", product: "Клавиатура беспроводная", warehouse: "Склад Б", quantity: 6, document: "Демо-перемещение 003", createdAt: demoDateTime(0, 10, 5) },
+  { id: 2, type: "sale", product: "Монитор 24″ IPS", warehouse: "Склад А", quantity: -2, document: "Демо-продажа 002", createdAt: demoDateTime(1, 13, 15) },
+  { id: 3, type: "receipt", product: "Ноутбук ProBook 15", warehouse: "Склад А", quantity: 10, document: "Демо-поступление 001", createdAt: demoDateTime(2, 9, 30) }
 ];
 
 export const demoFinances: Finance[] = [
-  { id: 1, type: "expense", category: "Логистика", amount: 12600, description: "Доставка партии товара", document: "РС-00091", createdAt: "2026-11-20 11:40:00" },
-  { id: 2, type: "income", category: "Продажи", amount: 28450, description: "Розничная выручка", document: "КМ-00182", createdAt: "2026-11-19 19:00:00" },
-  { id: 3, type: "income", category: "Продажи", amount: 149980, description: "Оплата от ООО «Вектор»", document: "ПП-00421", createdAt: "2026-11-18 14:20:00" }
+  { id: 1, type: "expense", category: "Логистика", amount: 12600, description: "Пример транспортных расходов", document: "Демо-расход 003", createdAt: demoDateTime(0, 11, 40) },
+  { id: 2, type: "income", category: "Продажи", amount: 28450, description: "Пример оплаты продажи", document: "Демо-оплата 002", createdAt: demoDateTime(1, 19, 0) },
+  { id: 3, type: "income", category: "Продажи", amount: 149980, description: "Пример оплаты продажи", document: "Демо-оплата 001", createdAt: demoDateTime(2, 14, 20) }
 ];
 
 const apiBase = import.meta.env.VITE_API_URL ?? "/api";

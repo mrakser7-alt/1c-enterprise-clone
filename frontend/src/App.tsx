@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ComponentType } from "react";
 import {
   Archive, ArrowDownLeft, ArrowRightLeft, ArrowUpRight, BarChart3,
-  Bell, Boxes, Building2, Check, ChevronDown, CircleDollarSign,
-  ClipboardList, Download, FileText, LayoutDashboard, Menu, Package,
-  Plus, Search, Settings, ShoppingBag, ShoppingCart, Store, Truck,
+  Bell, Boxes, Building2, Check, ChevronDown, CircleDollarSign, Info,
+  ClipboardList, Download, ExternalLink, FileText, LayoutDashboard, Menu, Package,
+  Plus, Search, ShoppingBag, ShoppingCart, Store, Truck,
   Users, Warehouse, X
 } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -30,7 +30,7 @@ const nav: Array<{ title: string; items: NavItem[] }> = [
 ];
 
 const titles: Record<Page, { eyebrow: string; title: string; text: string }> = {
-  dashboard: { eyebrow: "Операционный центр", title: "Добрый день, Максим", text: "Картина бизнеса на 20 ноября 2026" },
+  dashboard: { eyebrow: "Операционный центр", title: "Обзор предприятия", text: "Ключевые показатели и последние операции" },
   products: { eyebrow: "Справочники", title: "Номенклатура", text: "Товары, цены и контроль минимального остатка" },
   warehouse: { eyebrow: "Логистика", title: "Складской учёт", text: "Остатки и движения по всем складам" },
   sales: { eyebrow: "Торговля", title: "Продажи", text: "Заказы клиентов и реализация товаров" },
@@ -42,6 +42,12 @@ const titles: Record<Page, { eyebrow: string; title: string; text: string }> = {
 
 const money = (value: number) => new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 }).format(value);
 const shortMoney = (value: number) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)} млн ₽` : `${Math.round(value / 1000)} тыс. ₽`;
+const demoDate = (daysAgo: number, hour = 12, minute = 0) => {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  date.setHours(hour, minute, 0, 0);
+  return date.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" });
+};
 
 function Status({ children, tone = "green" }: { children: React.ReactNode; tone?: "green" | "amber" | "blue" | "gray" }) {
   return <span className={`status status-${tone}`}><i />{children}</span>;
@@ -52,7 +58,7 @@ function MetricCard({ label, value, detail, icon: Icon, tone }: { label: string;
     <div className={`metric-icon ${tone}`}><Icon size={20} /></div>
     <div className="metric-label">{label}</div>
     <strong>{value}</strong>
-    <div className="metric-detail"><span>↗ 12,4%</span> {detail}</div>
+    <div className="metric-detail">{detail}</div>
   </article>;
 }
 
@@ -94,8 +100,8 @@ function App() {
         </div>)}
       </nav>
       <div className="sidebar-foot">
-        <button><Settings size={18} /> Настройки</button>
-        <div className="user"><div className="avatar">МВ</div><div><strong>Максим Волков</strong><span>Администратор</span></div><ChevronDown size={16} /></div>
+        <a className="docs-link" href="https://mrakser7-alt.github.io/1c-enterprise-clone/api/" target="_blank" rel="noreferrer"><FileText size={17} /> Документация API <ExternalLink size={13} /></a>
+        <div className="user"><div className="avatar">Д</div><div><strong>Демо-пользователь</strong><span>Просмотр витрины</span></div></div>
       </div>
     </aside>
 
@@ -103,8 +109,8 @@ function App() {
     <main>
       <header className="topbar">
         <button className="menu-button" onClick={() => setSidebar(true)}><Menu size={21} /></button>
-        <div className="global-search"><Search size={18} /><input placeholder="Найти документ, товар или клиента" /><kbd>⌘ K</kbd></div>
-        <div className="top-actions"><Status>Система работает</Status><button className="icon-button"><Bell size={19} /><i /></button><button className="round-avatar">МВ</button></div>
+        <div className="global-search"><Search size={18} /><input aria-label="Поиск товаров" value={query} onChange={(event) => { setQuery(event.target.value); setPage("products"); }} placeholder="Найти товар в каталоге" /></div>
+        <div className="top-actions"><Status tone="blue">Демо-режим</Status><button className="icon-button" aria-label="Уведомления"><Bell size={19} /><i /></button><button className="round-avatar" aria-label="Демо-пользователь">Д</button></div>
       </header>
 
       <div className="content">
@@ -112,6 +118,8 @@ function App() {
           <div><span>{t.eyebrow}</span><h1>{t.title}</h1><p>{t.text}</p></div>
           <div className="head-actions"><button className="secondary"><Download size={17} /> Экспорт</button><button className="primary" onClick={() => setSaleOpen(true)}><Plus size={18} /> Новая продажа</button></div>
         </div>
+
+        <aside className="demo-notice" role="note"><span className="demo-notice-icon"><Info size={17} /></span><p><strong>Демонстрационная витрина</strong><span>Показатели вымышлены. Действия здесь не записываются в базу предприятия.</span></p><a href="https://mrakser7-alt.github.io/1c-enterprise-clone/demo/" target="_blank" rel="noreferrer">Как показать проект <ExternalLink size={13} /></a></aside>
 
         {page === "dashboard" && dashboard && <DashboardView dashboard={dashboard} products={products} movements={movements} setPage={selectPage} />}
         {page === "products" && <ProductsView products={filtered} query={query} setQuery={setQuery} flash={flash} />}
@@ -126,7 +134,7 @@ function App() {
 
     {saleOpen && <SaleModal products={products} onClose={() => setSaleOpen(false)} onSave={(productId, qty) => {
       setProducts((list) => list.map((p) => p.id === productId ? { ...p, stock: Math.max(0, p.stock - qty) } : p));
-      setSaleOpen(false); flash("Продажа РН-00125 проведена. Остатки обновлены.");
+      setSaleOpen(false); flash("Демо-продажа изменена только в этой вкладке.");
     }} />}
     {notice && <div className="toast"><Check size={18} />{notice}</div>}
   </div>;
@@ -135,15 +143,15 @@ function App() {
 function DashboardView({ dashboard, products, movements, setPage }: { dashboard: Dashboard; products: Product[]; movements: Movement[]; setPage: (p: Page) => void }) {
   return <>
     <section className="metrics-grid">
-      <MetricCard label="Выручка за месяц" value={shortMoney(dashboard.metrics.revenue)} detail="к прошлому месяцу" icon={ArrowUpRight} tone="lime" />
-      <MetricCard label="Валовая прибыль" value={shortMoney(dashboard.metrics.profit)} detail="маржа 30,7%" icon={CircleDollarSign} tone="violet" />
-      <MetricCard label="Товаров на складах" value={money(dashboard.metrics.stockValue)} detail="208 единиц" icon={Boxes} tone="blue" />
-      <MetricCard label="Требуют внимания" value={String(dashboard.metrics.lowStock)} detail="ниже минимума" icon={Bell} tone="orange" />
+      <MetricCard label="Выручка за месяц" value={shortMoney(dashboard.metrics.revenue)} detail="по данным примера" icon={ArrowUpRight} tone="lime" />
+      <MetricCard label="Доходы минус расходы" value={shortMoney(dashboard.metrics.profit)} detail="денежный результат" icon={CircleDollarSign} tone="violet" />
+      <MetricCard label="Стоимость запасов" value={money(dashboard.metrics.stockValue)} detail="по закупочной цене" icon={Boxes} tone="blue" />
+      <MetricCard label="Ниже минимума" value={String(dashboard.metrics.lowStock)} detail="позиций в примере" icon={Bell} tone="orange" />
     </section>
     <section className="dashboard-grid">
       <article className="panel chart-panel">
         <div className="panel-head"><div><h2>Динамика продаж</h2><p>Выручка за последние 7 дней</p></div><button>7 дней <ChevronDown size={15} /></button></div>
-        <div className="chart-summary"><strong>921 010 ₽</strong><span>+18,2% за неделю</span></div>
+        <div className="chart-summary"><strong>{money(dashboard.salesByDay.reduce((total, point) => total + point.value, 0))}</strong><span>итого за период</span></div>
         <div className="chart-wrap"><ResponsiveContainer width="100%" height="100%"><AreaChart data={dashboard.salesByDay} margin={{ left: -18, right: 4 }}>
           <defs><linearGradient id="salesGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#b7f52b" stopOpacity={0.3}/><stop offset="100%" stopColor="#b7f52b" stopOpacity={0}/></linearGradient></defs>
           <CartesianGrid stroke="#eceee9" vertical={false} /><XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: "#8c9089", fontSize: 12 }} /><YAxis axisLine={false} tickLine={false} tickFormatter={(v) => `${v / 1000}к`} tick={{ fill: "#8c9089", fontSize: 12 }} />
@@ -151,10 +159,10 @@ function DashboardView({ dashboard, products, movements, setPage }: { dashboard:
         </AreaChart></ResponsiveContainer></div>
       </article>
       <article className="panel attention-panel">
-        <div className="panel-head"><div><h2>Требует внимания</h2><p>Задачи на сегодня</p></div><span className="count">4</span></div>
+        <div className="panel-head"><div><h2>Примеры сигналов</h2><p>Иллюстрация уведомлений</p></div><span className="count">3</span></div>
         <button className="attention-item"><div className="attention-icon warn"><Package size={18} /></div><div><strong>Низкий остаток</strong><span>Док-станция USB-C · 3 шт.</span></div><em>Склад</em></button>
-        <button className="attention-item"><div className="attention-icon blue"><FileText size={18} /></div><div><strong>Ожидает оплаты</strong><span>Заказ РН-00121 · 128 900 ₽</span></div><em>Продажи</em></button>
-        <button className="attention-item"><div className="attention-icon violet"><Truck size={18} /></div><div><strong>Поставка задерживается</strong><span>Заказ ПЗ-00034 · 2 дня</span></div><em>Закупки</em></button>
+        <button className="attention-item"><div className="attention-icon blue"><FileText size={18} /></div><div><strong>Ожидает оплаты</strong><span>Демо-продажа 001 · 128 900 ₽</span></div><em>Продажи</em></button>
+        <button className="attention-item"><div className="attention-icon violet"><Truck size={18} /></div><div><strong>Поставка задерживается</strong><span>Демо-закупка 001 · 2 дня</span></div><em>Закупки</em></button>
         <button className="view-all" onClick={() => setPage("warehouse")}>Показать все задачи</button>
       </article>
     </section>
@@ -181,10 +189,15 @@ function ProductsView({ products, query, setQuery, flash }: { products: Product[
 }
 
 function WarehouseView({ products, movements, query, setQuery }: { products: Product[]; movements: Movement[]; query: string; setQuery: (v: string) => void }) {
+  const warehouseAUnits = products.reduce((sum, product) => sum + Math.round(product.stock * 0.75), 0);
+  const warehouseBUnits = products.reduce((sum, product) => sum + product.stock - Math.round(product.stock * 0.75), 0);
+  const warehouseAValue = products.reduce((sum, product) => sum + Math.round(product.stock * 0.75) * product.purchase_price, 0);
+  const warehouseBValue = products.reduce((sum, product) => sum + (product.stock - Math.round(product.stock * 0.75)) * product.purchase_price, 0);
+  const totalUnits = warehouseAUnits + warehouseBUnits;
   return <>
-    <section className="warehouse-cards"><article><Warehouse /><div><span>Основной склад</span><strong>165 позиций</strong><small>2,8 млн ₽</small></div></article><article><Store /><div><span>Розничный склад</span><strong>43 позиции</strong><small>475 тыс. ₽</small></div></article><article className="add-warehouse"><Plus /><span>Добавить склад</span></article></section>
+    <section className="warehouse-cards"><article><Warehouse /><div><span>Склад А · пример</span><strong>{warehouseAUnits} шт.</strong><small>{money(warehouseAValue)} по закупочной цене</small></div></article><article><Store /><div><span>Склад Б · пример</span><strong>{warehouseBUnits} шт.</strong><small>{money(warehouseBValue)} по закупочной цене</small></div></article><article><Package /><div><span>Всего в примере</span><strong>{totalUnits} шт.</strong><small>в распределении по складам</small></div></article></section>
     <section className="panel table-panel"><div className="table-toolbar"><div className="search-field"><Search size={17}/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Найти товар на складе" /></div><button className="secondary"><ClipboardList size={17}/> Инвентаризация</button><button className="primary"><ArrowRightLeft size={17}/> Перемещение</button></div>
-      <div className="table-scroll"><table><thead><tr><th>Товар</th><th>Основной</th><th>Розничный</th><th>Всего</th><th>Резерв</th><th>Доступно</th></tr></thead><tbody>{products.map((p) => <tr key={p.id}><td><div className="product-cell"><div className="product-thumb"><Package size={18}/></div><div><strong>{p.name}</strong><span>{p.sku}</span></div></div></td><td>{Math.round(p.stock * .75)}</td><td>{p.stock - Math.round(p.stock * .75)}</td><td><strong>{p.stock}</strong></td><td>{Math.min(3, Math.floor(p.stock / 8))}</td><td><Status tone={p.stock <= p.min_stock ? "amber" : "green"}>{Math.max(0, p.stock - 2)} шт.</Status></td></tr>)}</tbody></table></div>
+      <div className="table-scroll"><table><thead><tr><th>Товар</th><th>Склад А</th><th>Склад Б</th><th>Всего</th><th>Состояние</th></tr></thead><tbody>{products.length ? products.map((p) => <tr key={p.id}><td><div className="product-cell"><div className="product-thumb"><Package size={18}/></div><div><strong>{p.name}</strong><span>{p.sku}</span></div></div></td><td>{Math.round(p.stock * 0.75)}</td><td>{p.stock - Math.round(p.stock * 0.75)}</td><td><strong>{p.stock}</strong></td><td>{p.stock <= p.min_stock ? <Status tone="amber">Ниже минимума</Status> : <Status>В наличии</Status>}</td></tr>) : <tr><td colSpan={5}>Нет позиций для отображения.</td></tr>}</tbody></table></div>
     </section>
     <section className="panel table-panel compact"><div className="panel-head"><div><h2>Последние движения</h2><p>Приходы, продажи и перемещения</p></div></div><MovementTable movements={movements}/></section>
   </>;
@@ -197,16 +210,16 @@ function MovementTable({ movements }: { movements: Movement[] }) {
 
 function SalesView({ openSale }: { openSale: () => void }) {
   const sales = [
-    ["РН-00124", "ООО «Вектор»", "149 980 ₽", "Оплачено", "20 ноя, 13:15"],
-    ["РН-00123", "ИП Соколова", "28 450 ₽", "Оплачено", "19 ноя, 18:42"],
-    ["РН-00122", "ООО «Альфа Софт»", "76 900 ₽", "В работе", "19 ноя, 11:20"],
-    ["РН-00121", "АО «Регион»", "128 900 ₽", "Ожидает оплаты", "18 ноя, 16:05"]
+    ["ДЕМО-004", "Демо-клиент 001", "149 980 ₽", "Оплачено", `${demoDate(0)}, 13:15`],
+    ["ДЕМО-003", "Демо-клиент 002", "28 450 ₽", "Оплачено", `${demoDate(1)}, 18:42`],
+    ["ДЕМО-002", "Демо-клиент 003", "76 900 ₽", "В работе", `${demoDate(2)}, 11:20`],
+    ["ДЕМО-001", "Демо-клиент 004", "128 900 ₽", "Ожидает оплаты", `${demoDate(3)}, 16:05`]
   ];
   return <section className="panel table-panel"><div className="table-toolbar"><div className="search-field"><Search size={17}/><input placeholder="Номер заказа или клиент" /></div><button className="secondary"><Download size={17}/> Выгрузить</button><button className="primary" onClick={openSale}><Plus size={17}/> Создать реализацию</button></div><div className="table-scroll"><table><thead><tr><th>Номер</th><th>Клиент</th><th>Сумма</th><th>Статус</th><th>Дата</th></tr></thead><tbody>{sales.map((s) => <tr key={s[0]}><td><strong>{s[0]}</strong></td><td>{s[1]}</td><td><strong>{s[2]}</strong></td><td><Status tone={s[3] === "Оплачено" ? "green" : s[3] === "В работе" ? "blue" : "amber"}>{s[3]}</Status></td><td>{s[4]}</td></tr>)}</tbody></table></div></section>;
 }
 
 function PurchasesView({ flash }: { flash: (v: string) => void }) {
-  return <section className="empty-layout"><div className="panel procurement-card"><div className="large-icon"><Truck /></div><span>Снабжение</span><h2>Планируйте закупки по остаткам</h2><p>Система подскажет, какие товары заканчиваются, и поможет оформить заказ поставщику.</p><button className="primary" onClick={() => flash("Черновик заказа поставщику ПЗ-00035 создан") }><Plus size={17}/> Новый заказ поставщику</button></div><div className="panel tips"><h3>Рекомендации</h3><div><Package/><p><strong>Док-станция USB-C</strong><span>Заказать 12 шт. до 24 ноября</span></p></div><div><Package/><p><strong>Офисное кресло Flex</strong><span>Заказать 6 шт. до 27 ноября</span></p></div></div></section>;
+  return <section className="empty-layout"><div className="panel procurement-card"><div className="large-icon"><Truck /></div><span>Снабжение</span><h2>Планируйте закупки по остаткам</h2><p>Система подскажет, какие товары заканчиваются, и поможет оформить заказ поставщику.</p><button className="primary" onClick={() => flash("Действие показано в демо-режиме") }><Plus size={17}/> Новый заказ поставщику</button></div><div className="panel tips"><h3>Примеры рекомендаций</h3><div><Package/><p><strong>Док-станция USB-C</strong><span>Остаток ниже точки заказа</span></p></div><div><Package/><p><strong>Офисное кресло Flex</strong><span>Проверить потребность в пополнении</span></p></div></div></section>;
 }
 
 function FinanceView({ finances }: { finances: Finance[] }) {
@@ -221,7 +234,7 @@ function ReportsView({ dashboard, products }: { dashboard: Dashboard; products: 
 }
 
 function PartnersView({ flash }: { flash: (v: string) => void }) {
-  const partners = [["ООО «Вектор»","Клиент","+7 846 200-11-22","6318123456"],["ИП Соколова","Клиент","+7 927 700-44-18","631900123456"],["ООО «ТехПоставка»","Поставщик","+7 495 111-42-00","7728123401"]];
+  const partners = [["Демо-клиент 001","Клиент","—","—"],["Демо-клиент 002","Клиент","—","—"],["Демо-поставщик 001","Поставщик","—","—"]];
   return <section className="panel table-panel"><div className="table-toolbar"><div className="search-field"><Search size={17}/><input placeholder="Название, ИНН или телефон"/></div><button className="primary" onClick={()=>flash("Новая карточка контрагента создана")}><Plus size={17}/> Добавить контрагента</button></div><div className="table-scroll"><table><thead><tr><th>Название</th><th>Тип</th><th>Телефон</th><th>ИНН</th><th>Состояние</th></tr></thead><tbody>{partners.map(p=><tr key={p[0]}><td><div className="company-cell"><span>{p[0].slice(0,2)}</span><strong>{p[0]}</strong></div></td><td>{p[1]}</td><td>{p[2]}</td><td>{p[3]}</td><td><Status>Активен</Status></td></tr>)}</tbody></table></div></section>;
 }
 
@@ -230,7 +243,7 @@ function SaleModal({ products, onClose, onSave }: { products: Product[]; onClose
   const [qty, setQty] = useState(1);
   const product = products.find((p) => p.id === productId) ?? products[0];
   const valid = product && qty > 0 && qty <= product.stock;
-  return <div className="modal-layer"><div className="modal"><div className="modal-head"><div><span>Новый документ</span><h2>Реализация товаров</h2></div><button onClick={onClose}><X size={20}/></button></div><div className="modal-body"><label>Клиент<select><option>ООО «Вектор»</option><option>ИП Соколова</option></select></label><label>Склад<select><option>Основной склад</option><option>Розничный склад</option></select></label><div className="form-row"><label>Товар<select value={productId} onChange={(e)=>setProductId(Number(e.target.value))}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Количество<input type="number" min="1" max={product?.stock} value={qty} onChange={(e)=>setQty(Number(e.target.value))}/></label></div>{product && <div className="sale-line"><div><Package/><span><strong>{product.name}</strong><small>Доступно: {product.stock} шт.</small></span></div><strong>{money(product.sale_price*qty)}</strong></div>}{!valid && <p className="form-error">Нельзя продать больше товара, чем есть на складе.</p>}</div><div className="modal-foot"><button className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid} onClick={()=>valid && onSave(productId, qty)}><Check size={17}/> Провести продажу</button></div></div></div>;
+  return <div className="modal-layer"><div className="modal"><div className="modal-head"><div><span>Новый документ · демо</span><h2>Реализация товаров</h2></div><button onClick={onClose}><X size={20}/></button></div><div className="modal-body"><label>Клиент<select><option>Демо-клиент 001</option><option>Демо-клиент 002</option></select></label><label>Склад<select><option>Склад А</option><option>Склад Б</option></select></label><div className="form-row"><label>Товар<select value={productId} onChange={(e)=>setProductId(Number(e.target.value))}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Количество<input type="number" min="1" max={product?.stock} value={qty} onChange={(e)=>setQty(Number(e.target.value))}/></label></div>{product && <div className="sale-line"><div><Package/><span><strong>{product.name}</strong><small>Доступно: {product.stock} шт.</small></span></div><strong>{money(product.sale_price*qty)}</strong></div>}{!valid && <p className="form-error">Нельзя продать больше товара, чем есть на складе.</p>}</div><div className="modal-foot"><button className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid} onClick={()=>valid && onSave(productId, qty)}><Check size={17}/> Показать продажу</button></div></div></div>;
 }
 
 export default App;

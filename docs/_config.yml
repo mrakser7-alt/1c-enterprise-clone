@@ -1,0 +1,8 @@
+title: Пульс — учёт предприятия
+description: Учебная ERP-система для торговли и складского учёта
+theme: minima
+permalink: pretty
+header_pages:
+  - api.md
+  - er-diagram.md
+  - demo.md

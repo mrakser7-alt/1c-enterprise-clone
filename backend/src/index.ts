@@ -430,6 +430,11 @@ app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager
       GROUP BY p.id HAVING COALESCE(SUM(s.quantity), 0) <= p.min_stock
     )
   `).get() as { value: number };
+  const demoDayLabel = (daysAgo: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() - daysAgo);
+    return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short" }).format(date);
+  };
 
   res.json({
     metrics: {
@@ -439,10 +444,10 @@ app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager
       lowStock: lowStock.value
     },
     salesByDay: [
-      { day: "14 ноя", value: 84000 }, { day: "15 ноя", value: 121000 },
-      { day: "16 ноя", value: 97000 }, { day: "17 ноя", value: 158000 },
-      { day: "18 ноя", value: 149980 }, { day: "19 ноя", value: 178430 },
-      { day: "20 ноя", value: 132600 }
+      { day: demoDayLabel(6), value: 84000 }, { day: demoDayLabel(5), value: 121000 },
+      { day: demoDayLabel(4), value: 97000 }, { day: demoDayLabel(3), value: 158000 },
+      { day: demoDayLabel(2), value: 149980 }, { day: demoDayLabel(1), value: 178430 },
+      { day: demoDayLabel(0), value: 132600 }
     ]
   });
 });

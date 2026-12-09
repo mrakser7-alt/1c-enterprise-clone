@@ -176,6 +176,14 @@ db.exec(`
   SELECT DISTINCT category FROM products WHERE TRIM(category) <> '';
 `);
 
+const demoTimestamp = (daysAgo: number, hour: number, minute: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  date.setHours(hour, minute, 0, 0);
+  const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+  return `${day} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:00`;
+};
+
 const bootstrapEmail = process.env.ADMIN_EMAIL?.trim();
 const bootstrapPassword = process.env.ADMIN_PASSWORD;
 if (bootstrapEmail && bootstrapPassword && bootstrapPassword.length >= 12) {
@@ -207,27 +215,27 @@ if (productsCount.count === 0) {
     for (const row of products) product.run(...row);
 
     const warehouse = db.prepare("INSERT INTO warehouses (name, address, responsible) VALUES (?, ?, ?)");
-    warehouse.run("Основной склад", "г. Самара, ул. Заводская, 12", "Алексей Воронов");
-    warehouse.run("Розничный склад", "г. Самара, ул. Молодогвардейская, 83", "Ирина Белова");
+    warehouse.run("Склад А", "Демо-адрес 1", "Демо-ответственный 1");
+    warehouse.run("Склад Б", "Демо-адрес 2", "Демо-ответственный 2");
 
     const partner = db.prepare("INSERT INTO partners (type, name, inn, phone, email) VALUES (?, ?, ?, ?, ?)");
-    partner.run("client", "ООО «Вектор»", "6318123456", "+7 846 200-11-22", "office@vector.demo");
-    partner.run("client", "ИП Соколова", "631900123456", "+7 927 700-44-18", "sokolova@demo.ru");
-    partner.run("supplier", "ООО «ТехПоставка»", "7728123401", "+7 495 111-42-00", "sales@tech.demo");
+    partner.run("client", "Демо-клиент 001", "", "", "client001@example.test");
+    partner.run("client", "Демо-клиент 002", "", "", "client002@example.test");
+    partner.run("supplier", "Демо-поставщик 001", "", "", "supplier001@example.test");
 
     const stock = db.prepare("INSERT INTO stock (product_id, warehouse_id, quantity) VALUES (?, ?, ?)");
     const quantities = [[1,1,18],[1,2,4],[2,1,31],[2,2,7],[3,1,44],[3,2,12],[4,1,53],[4,2,18],[5,1,11],[5,2,3],[6,1,8],[6,2,2]];
     for (const row of quantities) stock.run(...row);
 
     const movement = db.prepare("INSERT INTO movements (type, product_id, warehouse_id, quantity, document, created_at) VALUES (?, ?, ?, ?, ?, ?)");
-    movement.run("receipt", 1, 1, 10, "Поступление ПТ-00018", "2026-11-18 09:30:00");
-    movement.run("sale", 2, 1, -2, "Реализация РН-00124", "2026-11-19 13:15:00");
-    movement.run("transfer", 3, 2, 6, "Перемещение ПМ-00042", "2026-11-20 10:05:00");
+    movement.run("receipt", 1, 1, 10, "Демо-поступление 001", demoTimestamp(2, 9, 30));
+    movement.run("sale", 2, 1, -2, "Демо-продажа 002", demoTimestamp(1, 13, 15));
+    movement.run("transfer", 3, 2, 6, "Демо-перемещение 003", demoTimestamp(0, 10, 5));
 
     const finance = db.prepare("INSERT INTO finance_operations (type, category, amount, description, document, created_at) VALUES (?, ?, ?, ?, ?, ?)");
-    finance.run("income", "Продажи", 149980, "Оплата от ООО «Вектор»", "ПП-00421", "2026-11-18 14:20:00");
-    finance.run("income", "Продажи", 28450, "Розничная выручка", "КМ-00182", "2026-11-19 19:00:00");
-    finance.run("expense", "Логистика", 12600, "Доставка партии товара", "РС-00091", "2026-11-20 11:40:00");
+    finance.run("income", "Продажи", 149980, "Пример оплаты продажи", "Демо-оплата 001", demoTimestamp(2, 14, 20));
+    finance.run("income", "Продажи", 28450, "Пример оплаты продажи", "Демо-оплата 002", demoTimestamp(1, 19, 0));
+    finance.run("expense", "Логистика", 12600, "Пример транспортных расходов", "Демо-расход 003", demoTimestamp(0, 11, 40));
 
     db.exec("COMMIT");
   } catch (error) {
