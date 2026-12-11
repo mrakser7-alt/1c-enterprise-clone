@@ -68,6 +68,21 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.equal((await call("/unknown-route", { token: adminToken })).status, 404);
   assert.equal((await call("/categories", { method: "POST", token: adminToken, rawBody: "{" })).status, 400);
   assert.equal((await call("/categories", { method: "POST", token: adminToken, rawBody: "x".repeat(1_100_000) })).status, 413);
+  const categories = await json(await call("/categories", { token: adminToken }));
+  const usedCategory = categories.find((category) => category.name === "Электроника");
+  assert.ok(usedCategory, "seed products have a category");
+  assert.equal((await call(`/categories/${usedCategory.id}`, { method: "PATCH", token: adminToken, body: { name: "Электроника тест" } })).status, 200);
+  const renamedProducts = await json(await call("/products", { token: adminToken }));
+  assert.ok(renamedProducts.filter((product) => product.sku === "NB-001" || product.sku === "MN-024").every((product) => product.category === "Электроника тест"),
+    "renaming a category must update its product cards");
+  assert.equal((await call(`/categories/${usedCategory.id}`, { method: "PATCH", token: adminToken, body: { name: "Электроника" } })).status, 200);
+  assert.equal((await call(`/categories/${usedCategory.id}`, { method: "DELETE", token: adminToken })).status, 409,
+    "a category in use must not be deleted");
+  const createdCategoryResponse = await call("/categories", { method: "POST", token: adminToken, body: { name: "Временная категория" } });
+  const createdCategory = await json(createdCategoryResponse);
+  assert.equal(createdCategoryResponse.status, 201);
+  assert.equal((await call(`/categories/${createdCategory.id}`, { method: "PATCH", token: adminToken, body: { name: "Изменённая категория" } })).status, 200);
+  assert.equal((await call(`/categories/${createdCategory.id}`, { method: "DELETE", token: adminToken })).status, 204);
 
   const before = await json(await call("/stock", { token: adminToken }));
   const sourceBefore = before.find((row) => row.productId === 1 && row.warehouseId === 1).quantity;
@@ -161,7 +176,17 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   const accountantLogin = await login("read-only@example.invalid", "read-only-test-password");
   assert.equal(accountantLogin.response.status, 200);
   assert.equal((await call("/products", { token: accountantLogin.data.token })).status, 200);
+  assert.equal((await call("/warehouses", { token: accountantLogin.data.token })).status, 200,
+    "accountants need the warehouse directory to create purchases");
   assert.equal((await call("/sales", { method: "POST", token: accountantLogin.data.token, body: {} })).status, 403);
+  assert.equal((await call("/purchases", { method: "POST", token: accountantLogin.data.token,
+    body: { supplierId: 3, warehouseId: 1, items: [{ productId: 1, quantity: 1, price: 100 }] } })).status, 201);
+  const expenseResponse = await call("/finances", { method: "POST", token: accountantLogin.data.token,
+    body: { category: "Логистика", amount: 1250, description: "Тестовый расход" } });
+  assert.equal(expenseResponse.status, 201);
+  assert.equal((await json(expenseResponse)).type, "expense");
+  assert.equal((await call("/finances", { method: "POST", token: accountantLogin.data.token,
+    body: { type: "income", category: "Продажи", amount: 100, description: "Доход вручную" } })).status, 400);
 
   const movements = await json(await call("/movements?limit=200", { token: adminToken }));
   assert.ok(movements.items.some((row) => row.type === "receipt" && row.quantity === 3));

@@ -182,33 +182,56 @@ app.post("/api/categories", allowRoles("admin", "director", "manager"), async (r
 app.patch("/api/categories/:id", allowRoles("admin", "director", "manager"), async (req, res, next) => {
   try {
     const { name } = categorySchema.parse(req.body);
+    const categoryId = Number(req.params.id);
     if (prisma) {
-      const result = await prisma.category.updateMany({ where: { id: Number(req.params.id) }, data: { name } });
-      if (!result.count) { res.status(404).json({ error: "Категория не найдена" }); return; }
-      res.json({ id: Number(req.params.id), name });
+      const result = await prisma.$transaction(async (tx) => {
+        const category = await tx.category.findUnique({ where: { id: categoryId } });
+        if (!category) throw new ApiError(404, "Категория не найдена");
+        const updated = await tx.category.updateMany({ where: { id: categoryId }, data: { name } });
+        if (!updated.count) throw new ApiError(404, "Категория не найдена");
+        await tx.product.updateMany({ where: { category: { equals: category.name, mode: "insensitive" } }, data: { category: name } });
+        return { id: categoryId, name };
+      });
+      res.json(result);
       return;
     }
-    const result = db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(name, Number(req.params.id));
-    if (!result.changes) { res.status(404).json({ error: "Категория не найдена" }); return; }
-    res.json({ id: Number(req.params.id), name });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const category = db.prepare("SELECT name FROM categories WHERE id = ?").get(categoryId) as { name: string } | undefined;
+      if (!category) { db.exec("ROLLBACK"); res.status(404).json({ error: "Категория не найдена" }); return; }
+      db.prepare("UPDATE categories SET name = ? WHERE id = ?").run(name, categoryId);
+      db.prepare("UPDATE products SET category = ? WHERE category = ? COLLATE NOCASE").run(name, category.name);
+      db.exec("COMMIT");
+      res.json({ id: categoryId, name });
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
   } catch (error) { handleWriteError(error, next, res); }
 });
 
 app.delete("/api/categories/:id", allowRoles("admin"), async (req, res, next) => {
   if (prisma) {
     try {
-      const result = await prisma.category.deleteMany({ where: { id: Number(req.params.id) } });
+      const categoryId = Number(req.params.id);
+      const category = await prisma.category.findUnique({ where: { id: categoryId } });
+      if (!category) { res.status(404).json({ error: "Категория не найдена" }); return; }
+      const productsUsingCategory = await prisma.product.count({ where: { active: true, category: { equals: category.name, mode: "insensitive" } } });
+      if (productsUsingCategory) { res.status(409).json({ error: "Нельзя удалить категорию, пока в ней есть товары" }); return; }
+      const result = await prisma.category.deleteMany({ where: { id: categoryId } });
       if (!result.count) { res.status(404).json({ error: "Категория не найдена" }); return; }
       res.status(204).end();
     } catch (error) { next(error); }
     return;
   }
-  const result = db.prepare("DELETE FROM categories WHERE id = ?").run(Number(req.params.id));
+  const categoryId = Number(req.params.id);
+  const category = db.prepare("SELECT name FROM categories WHERE id = ?").get(categoryId) as { name: string } | undefined;
+  if (!category) { res.status(404).json({ error: "Категория не найдена" }); return; }
+  const productsUsingCategory = db.prepare("SELECT COUNT(*) AS count FROM products WHERE active = 1 AND category = ? COLLATE NOCASE").get(category.name) as { count: number };
+  if (productsUsingCategory.count) { res.status(409).json({ error: "Нельзя удалить категорию, пока в ней есть товары" }); return; }
+  const result = db.prepare("DELETE FROM categories WHERE id = ?").run(categoryId);
   if (!result.changes) { res.status(404).json({ error: "Категория не найдена" }); return; }
   res.status(204).end();
 });
 
-app.get("/api/warehouses", allowRoles("admin", "director", "manager", "storekeeper"), async (_req, res, next) => {
+app.get("/api/warehouses", allowRoles("admin", "director", "accountant", "manager", "storekeeper"), async (_req, res, next) => {
   if (prisma) {
     try { res.json(await prisma.warehouse.findMany({ orderBy: { name: "asc" } })); }
     catch (error) { next(error); }
@@ -394,9 +417,11 @@ app.post("/api/auth/users", allowRoles("admin"), async (req, res, next) => {
 
 app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager"), (_req, res) => {
   if (prisma) {
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     void Promise.all([
-      prisma.financeOperation.aggregate({ where: { type: "income" }, _sum: { amount: true } }),
-      prisma.financeOperation.aggregate({ where: { type: "expense" }, _sum: { amount: true } }),
+      prisma.financeOperation.aggregate({ where: { type: "income", createdAt: { gte: monthStart } }, _sum: { amount: true } }),
+      prisma.financeOperation.aggregate({ where: { type: "expense", createdAt: { gte: monthStart } }, _sum: { amount: true } }),
       prisma.product.findMany({ where: { active: true }, include: { stock: true } }),
       prisma.sale.findMany({ where: { status: "completed", createdAt: { gte: new Date(Date.now() - 6 * 24 * 60 * 60 * 1000) } }, select: { total: true, createdAt: true } })
     ]).then(([income, expense, products, sales]) => {
@@ -418,8 +443,8 @@ app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager
     }).catch(() => res.status(503).json({ error: "Не удалось получить данные PostgreSQL" }));
     return;
   }
-  const revenue = db.prepare("SELECT COALESCE(SUM(amount), 0) AS value FROM finance_operations WHERE type = 'income'").get() as { value: number };
-  const expenses = db.prepare("SELECT COALESCE(SUM(amount), 0) AS value FROM finance_operations WHERE type = 'expense'").get() as { value: number };
+  const revenue = db.prepare("SELECT COALESCE(SUM(amount), 0) AS value FROM finance_operations WHERE type = 'income' AND date(created_at) >= date('now', 'start of month')").get() as { value: number };
+  const expenses = db.prepare("SELECT COALESCE(SUM(amount), 0) AS value FROM finance_operations WHERE type = 'expense' AND date(created_at) >= date('now', 'start of month')").get() as { value: number };
   const stockValue = db.prepare(`
     SELECT COALESCE(SUM(s.quantity * p.purchase_price), 0) AS value
     FROM stock s JOIN products p ON p.id = s.product_id
@@ -430,11 +455,16 @@ app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager
       GROUP BY p.id HAVING COALESCE(SUM(s.quantity), 0) <= p.min_stock
     )
   `).get() as { value: number };
-  const demoDayLabel = (daysAgo: number) => {
+  const byDay = new Map<string, number>();
+  for (let ago = 6; ago >= 0; ago--) {
     const date = new Date();
-    date.setDate(date.getDate() - daysAgo);
-    return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short" }).format(date);
-  };
+    date.setDate(date.getDate() - ago);
+    byDay.set(date.toISOString().slice(0, 10), 0);
+  }
+  const salesByDay = db.prepare(`SELECT date(created_at) AS day, COALESCE(SUM(total), 0) AS value
+    FROM sales WHERE status = 'completed' AND date(created_at) >= date('now', '-6 days') GROUP BY date(created_at)`).all() as Array<{ day: string; value: number }>;
+  for (const sale of salesByDay) if (byDay.has(sale.day)) byDay.set(sale.day, sale.value);
+  const dayLabel = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", timeZone: "UTC" });
 
   res.json({
     metrics: {
@@ -443,12 +473,7 @@ app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager
       stockValue: stockValue.value,
       lowStock: lowStock.value
     },
-    salesByDay: [
-      { day: demoDayLabel(6), value: 84000 }, { day: demoDayLabel(5), value: 121000 },
-      { day: demoDayLabel(4), value: 97000 }, { day: demoDayLabel(3), value: 158000 },
-      { day: demoDayLabel(2), value: 149980 }, { day: demoDayLabel(1), value: 178430 },
-      { day: demoDayLabel(0), value: 132600 }
-    ]
+    salesByDay: [...byDay].map(([day, value]) => ({ day: dayLabel.format(new Date(`${day}T00:00:00.000Z`)), value }))
   });
 });
 
@@ -968,6 +993,28 @@ app.post("/api/inventory-counts", allowRoles("admin", "director", "storekeeper")
     if (error instanceof Error && error.message.startsWith("Товар #")) { res.status(400).json({ error: error.message }); return; }
     handleWriteError(error, next, res);
   }
+});
+
+const financeExpenseSchema = z.object({
+  type: z.literal("expense").default("expense"),
+  category: z.string().trim().min(2).max(80),
+  amount: z.number().finite().positive(),
+  description: z.string().trim().min(2).max(200),
+  document: z.string().trim().max(100).optional().default("")
+});
+
+app.post("/api/finances", allowRoles("admin", "director", "accountant"), async (req, res, next) => {
+  try {
+    const input = financeExpenseSchema.parse(req.body);
+    if (prisma) {
+      const operation = await prisma.financeOperation.create({ data: input });
+      res.status(201).json(operation);
+      return;
+    }
+    const result = db.prepare(`INSERT INTO finance_operations (type, category, amount, description, document)
+      VALUES ('expense', ?, ?, ?, ?)`).run(input.category, input.amount, input.description, input.document || null);
+    res.status(201).json({ id: Number(result.lastInsertRowid), ...input, createdAt: new Date().toISOString().replace("T", " ").slice(0, 19) });
+  } catch (error) { next(error); }
 });
 
 app.get("/api/finances", allowRoles("admin", "director", "accountant"), async (_req, res, next) => {

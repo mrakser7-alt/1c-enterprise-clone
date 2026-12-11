@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, demoFinances, demoMovements, demoProducts, type Dashboard, type Finance, type Movement, type Product } from "./lib/data";
+import LiveWorkspace from "./LiveWorkspace";
 
 type Page = "dashboard" | "products" | "warehouse" | "sales" | "purchases" | "finance" | "reports" | "partners";
 type NavItem = { id: Page; label: string; icon: ComponentType<{ size?: number; strokeWidth?: number }> };
@@ -62,7 +63,7 @@ function MetricCard({ label, value, detail, icon: Icon, tone }: { label: string;
   </article>;
 }
 
-function App() {
+function Showcase() {
   const [page, setPage] = useState<Page>("dashboard");
   const [sidebar, setSidebar] = useState(false);
   const [query, setQuery] = useState("");
@@ -244,6 +245,11 @@ function SaleModal({ products, onClose, onSave }: { products: Product[]; onClose
   const product = products.find((p) => p.id === productId) ?? products[0];
   const valid = product && qty > 0 && qty <= product.stock;
   return <div className="modal-layer"><div className="modal"><div className="modal-head"><div><span>Новый документ · демо</span><h2>Реализация товаров</h2></div><button onClick={onClose}><X size={20}/></button></div><div className="modal-body"><label>Клиент<select><option>Демо-клиент 001</option><option>Демо-клиент 002</option></select></label><label>Склад<select><option>Склад А</option><option>Склад Б</option></select></label><div className="form-row"><label>Товар<select value={productId} onChange={(e)=>setProductId(Number(e.target.value))}>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Количество<input type="number" min="1" max={product?.stock} value={qty} onChange={(e)=>setQty(Number(e.target.value))}/></label></div>{product && <div className="sale-line"><div><Package/><span><strong>{product.name}</strong><small>Доступно: {product.stock} шт.</small></span></div><strong>{money(product.sale_price*qty)}</strong></div>}{!valid && <p className="form-error">Нельзя продать больше товара, чем есть на складе.</p>}</div><div className="modal-foot"><button className="secondary" onClick={onClose}>Отмена</button><button className="primary" disabled={!valid} onClick={()=>valid && onSave(productId, qty)}><Check size={17}/> Показать продажу</button></div></div></div>;
+}
+
+function App() {
+  const liveMode = import.meta.env.DEV || (import.meta.env.MODE !== "pages" && Boolean(import.meta.env.VITE_API_URL));
+  return liveMode ? <LiveWorkspace /> : <Showcase />;
 }
 
 export default App;

@@ -243,4 +243,9 @@ if (productsCount.count === 0) {
     throw error;
   }
 }
+
+db.exec(`
+  INSERT OR IGNORE INTO categories (name)
+  SELECT DISTINCT category FROM products WHERE TRIM(category) <> '';
+`);
 }

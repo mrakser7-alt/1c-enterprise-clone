@@ -54,13 +54,13 @@ Authorization: Bearer <token>
 | `GET /categories` | `admin`, `director`, `manager`, `storekeeper` | Список `{ id, name }`, сортировка по имени |
 | `POST /categories` | `admin`, `director`, `manager` | `{ name }`; имя 2–80 символов; успех `201` |
 | `PATCH /categories/:id` | `admin`, `director`, `manager` | `{ name }`; успех возвращает `{ id, name }` |
-| `DELETE /categories/:id` | `admin` | `204`; `404`, если категории нет; `409`, если запись связана |
+| `DELETE /categories/:id` | `admin` | `204`; `404`, если категории нет; `409`, если в ней есть активные товары |
 
 #### Склады
 
 | Метод и путь | Доступ | Вход / результат |
 |---|---|---|
-| `GET /warehouses` | `admin`, `director`, `manager`, `storekeeper` | Список `{ id, name, address, responsible }` |
+| `GET /warehouses` | `admin`, `director`, `accountant`, `manager`, `storekeeper` | Список `{ id, name, address, responsible }`; бухгалтеру справочник нужен для оформления закупки |
 | `POST /warehouses` | `admin`, `director`, `storekeeper` | `{ name, address, responsible }`; успех `201` |
 | `PATCH /warehouses/:id` | `admin`, `director`, `storekeeper` | Полный объект `{ name, address, responsible }` |
 | `DELETE /warehouses/:id` | `admin` | `204`; используется только для склада без ссылок в документах |
@@ -129,7 +129,9 @@ Authorization: Bearer <token>
 
 `GET /purchases` возвращает массив закупок: `{ id, number, supplierId, supplier, warehouseId, warehouse, status, total, createdAt, receivedAt, items: [{ productId, product, quantity, price }] }`. `POST /purchases` возвращает `201` с `{ id, number, supplierId, warehouseId, status: "draft", total, items }`. Приёмка возвращает `{ id, number, status: "received", receivedItems }`.
 
-`GET /sales` возвращает массив `{ id, number, clientId, client, warehouseId, warehouse, status, total, paidAmount, debt, paymentStatus, createdAt }`. `POST /sales` возвращает `201` с `{ id, number, status, total, paidAmount, debt, paymentStatus }`. `paymentStatus`: `unpaid`, `partially_paid` или `paid`. `GET /sales/:id/payments` возвращает массив `{ id, amount, method, reference, createdAt }`; добавление оплаты возвращает `201` с `{ id, saleId, amount, paidAmount, debt, paymentStatus }`. `/finances` возвращает до 50 последних строк `{ id, type, category, amount, description, document, createdAt }`, где `type` — `income` или `expense`.
+`GET /sales` возвращает массив `{ id, number, clientId, client, warehouseId, warehouse, status, total, paidAmount, debt, paymentStatus, createdAt }`. `POST /sales` возвращает `201` с `{ id, number, status, total, paidAmount, debt, paymentStatus }`. `paymentStatus`: `unpaid`, `partially_paid` или `paid`. `GET /sales/:id/payments` возвращает массив `{ id, amount, method, reference, createdAt }`; добавление оплаты возвращает `201` с `{ id, saleId, amount, paidAmount, debt, paymentStatus }`. `GET /finances` возвращает до 50 последних строк `{ id, type, category, amount, description, document, createdAt }`, где `type` — `income` или `expense`.
+
+`POST /finances` позволяет роли `admin`, `director` или `accountant` записать расход: `{ "category": "Логистика", "amount": 2500, "description": "Доставка товара", "document": "Счёт 001" }`. Тип операции всегда `expense`, сумма должна быть положительной. Доходы автоматически формируются при регистрации оплаты продажи, чтобы не учитывать одну оплату дважды.
 
 ### Примеры
 

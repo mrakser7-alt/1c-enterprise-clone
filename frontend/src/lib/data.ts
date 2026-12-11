@@ -26,7 +26,7 @@ export type Finance = {
   category: string;
   amount: number;
   description: string;
-  document: string;
+  document: string | null;
   createdAt: string;
 };
 
@@ -79,7 +79,7 @@ export const demoFinances: Finance[] = [
   { id: 3, type: "income", category: "Продажи", amount: 149980, description: "Пример оплаты продажи", document: "Демо-оплата 001", createdAt: demoDateTime(2, 14, 20) }
 ];
 
-const apiBase = import.meta.env.VITE_API_URL ?? "/api";
+const apiBase = import.meta.env.MODE === "pages" ? "/api" : import.meta.env.VITE_API_URL ?? "/api";
 
 async function request<T>(path: string, fallback: T): Promise<T> {
   try {
