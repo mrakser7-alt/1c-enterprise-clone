@@ -84,7 +84,9 @@ test("ERP API stores authentication, catalog and warehouse workflows in PostgreS
   const token = (await login.json()).token;
   const usersResponse = await call("/auth/users", { token });
   assert.equal(usersResponse.status, 200);
-  assert.ok((await usersResponse.json()).some((user) => user.email === "admin@example.test"));
+  const listedUsers = await usersResponse.json();
+  assert.ok(listedUsers.some((user) => user.email === "admin@example.test"));
+  assert.equal(typeof listedUsers[0].active, "boolean");
   assert.equal((await call("/categories", { token })).status, 200);
   assert.equal((await call("/warehouses", { token })).status, 200);
   assert.equal((await call("/products", { token })).status, 200);

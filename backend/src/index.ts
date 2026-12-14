@@ -425,8 +425,9 @@ app.get("/api/auth/users", allowRoles("admin"), async (_req, res, next) => {
       res.json(users);
       return;
     }
-    const users = db.prepare("SELECT id, email, name, role, active, created_at AS createdAt FROM users ORDER BY name, id").all();
-    res.json(users);
+    const users = db.prepare("SELECT id, email, name, role, active, created_at AS createdAt FROM users ORDER BY name, id")
+      .all() as Array<{ id: number; email: string; name: string; role: Role; active: number; createdAt: string }>;
+    res.json(users.map((user) => ({ ...user, active: user.active === 1 })));
   } catch (error) { next(error); }
 });
 

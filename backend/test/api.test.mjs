@@ -71,6 +71,7 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.equal(usersResponse.status, 200);
   const listedUsers = await usersResponse.json();
   assert.equal(listedUsers[0].email, "admin@example.invalid");
+  assert.equal(typeof listedUsers[0].active, "boolean", "user state must use the same boolean type in both databases");
   assert.equal("passwordHash" in listedUsers[0], false, "user listing must never expose password hashes");
   assert.equal((await call("/unknown-route", { token: adminToken })).status, 404);
   assert.equal((await call("/categories", { method: "POST", token: adminToken, rawBody: "{" })).status, 400);
@@ -247,6 +248,28 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.equal((await json(expenseResponse)).type, "expense");
   assert.equal((await call("/finances", { method: "POST", token: accountantLogin.data.token,
     body: { type: "income", category: "Продажи", amount: 100, description: "Доход вручную" } })).status, 400);
+
+  const roleTokens = {};
+  for (const role of ["director", "manager", "storekeeper"]) {
+    const email = `${role}@example.invalid`;
+    const created = await call("/auth/users", { method: "POST", token: adminToken,
+      body: { email, name: `Test ${role}`, password: "role-test-password", role } });
+    assert.equal(created.status, 201, `admin can assign the ${role} role`);
+    const signedIn = await login(email, "role-test-password");
+    assert.equal(signedIn.response.status, 200);
+    roleTokens[role] = signedIn.data.token;
+  }
+  assert.equal((await call("/finances", { token: roleTokens.director })).status, 200);
+  assert.equal((await call("/auth/users", { token: roleTokens.director })).status, 403,
+    "directors cannot manage employee accounts");
+  assert.equal((await call("/sales", { token: roleTokens.manager })).status, 200);
+  assert.equal((await call("/finances", { token: roleTokens.manager })).status, 403);
+  assert.equal((await call("/transfers", { method: "POST", token: roleTokens.manager, body: {} })).status, 403,
+    "managers can view transfers but cannot post stock transfers");
+  assert.equal((await call("/stock", { token: roleTokens.storekeeper })).status, 200);
+  assert.equal((await call("/purchases", { token: roleTokens.storekeeper })).status, 200);
+  assert.equal((await call("/sales", { token: roleTokens.storekeeper })).status, 403);
+  assert.equal((await call("/dashboard", { token: roleTokens.storekeeper })).status, 403);
 
   const movements = await json(await call("/movements?limit=200", { token: adminToken }));
   assert.ok(movements.items.some((row) => row.type === "receipt" && row.quantity === 3));
