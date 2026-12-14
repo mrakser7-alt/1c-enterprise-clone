@@ -82,7 +82,7 @@ app.use("/api", (req, res, next) => {
   const allowed = req.path === "/health" || req.path === "/auth/login" || req.path === "/auth/me" || req.path === "/auth/users" ||
     /^\/(categories|warehouses|products|partners)(\/\d+)?$/.test(req.path) ||
     ["/purchases", "/sales", "/stock", "/movements", "/transfers", "/inventory-counts", "/finances", "/dashboard", "/reports"].includes(req.path) ||
-    /^\/(purchases|sales)\/\d+(\/receive|\/payments)$/.test(req.path);
+    /^\/(purchases|sales)\/\d+(\/receive|\/payments|\/complete)$/.test(req.path);
   if (!allowed) {
     res.status(404).json({ error: "Маршрут не найден" });
     return;
@@ -1166,6 +1166,7 @@ app.post("/api/purchases/:id/receive", allowRoles("admin", "director", "manager"
 const saleSchema = z.object({
   clientId: z.number().int().positive(),
   warehouseId: z.number().int().positive(),
+  status: z.enum(["draft", "completed"]).optional().default("completed"),
   initialPayment: z.number().finite().min(0).optional().default(0),
   paymentMethod: z.enum(["cash", "card", "transfer"]).optional().default("transfer"),
   items: z.array(z.object({
@@ -1173,6 +1174,10 @@ const saleSchema = z.object({
     quantity: z.number().int().positive(),
     discount: z.number().min(0).max(100).default(0)
   })).min(1)
+}).refine((sale) => sale.status !== "draft" || sale.initialPayment === 0, {
+  message: "Оплату можно принять только после проведения продажи"
+}).refine((sale) => new Set(sale.items.map((item) => item.productId)).size === sale.items.length, {
+  message: "Один товар нельзя указывать в нескольких строках продажи"
 });
 
 const paymentSchema = z.object({
@@ -1188,7 +1193,7 @@ app.get("/api/sales", allowRoles("admin", "director", "manager", "accountant"), 
       res.json(sales.map((sale) => ({
         id: sale.id, number: sale.number, clientId: sale.clientId, client: sale.client?.name ?? "",
         warehouseId: sale.warehouseId, warehouse: sale.warehouse.name, status: sale.status,
-        total: sale.total, paidAmount: sale.paidAmount, debt: Math.max(sale.total - sale.paidAmount, 0),
+        total: sale.total, paidAmount: sale.paidAmount, debt: sale.status === "completed" ? Math.max(sale.total - sale.paidAmount, 0) : 0,
         paymentStatus: sale.paidAmount >= sale.total ? "paid" : sale.paidAmount > 0 ? "partially_paid" : "unpaid",
         createdAt: sale.createdAt
       })));
@@ -1198,7 +1203,7 @@ app.get("/api/sales", allowRoles("admin", "director", "manager", "accountant"), 
   const rows = db.prepare(`
     SELECT s.id, s.number, s.client_id AS clientId, p.name AS client,
            s.warehouse_id AS warehouseId, w.name AS warehouse, s.status, s.total,
-           s.paid_amount AS paidAmount, MAX(s.total - s.paid_amount, 0) AS debt,
+           s.paid_amount AS paidAmount, CASE WHEN s.status = 'completed' THEN MAX(s.total - s.paid_amount, 0) ELSE 0 END AS debt,
            CASE WHEN s.paid_amount >= s.total THEN 'paid'
                 WHEN s.paid_amount > 0 THEN 'partially_paid' ELSE 'unpaid' END AS paymentStatus,
            s.created_at AS createdAt
@@ -1223,29 +1228,35 @@ app.post("/api/sales", allowRoles("admin", "director", "manager"), async (req, r
         for (const item of input.items) {
           const product = await tx.product.findFirst({ where: { id: item.productId, active: true } });
           if (!product) throw new ApiError(400, `Товар #${item.productId} не найден`);
-          const balance = await tx.stock.findUnique({ where: { productId_warehouseId: { productId: item.productId, warehouseId: input.warehouseId } } });
-          if (!balance || balance.quantity < item.quantity) throw new ApiError(409, `Недостаточно товара «${product.name}»: доступно ${balance?.quantity ?? 0}`);
+          if (input.status === "completed") {
+            const balance = await tx.stock.findUnique({ where: { productId_warehouseId: { productId: item.productId, warehouseId: input.warehouseId } } });
+            if (!balance || balance.quantity < item.quantity) throw new ApiError(409, `Недостаточно товара «${product.name}»: доступно ${balance?.quantity ?? 0}`);
+          }
           total += product.salePrice * item.quantity * (1 - item.discount / 100);
           prepared.push({ ...item, price: product.salePrice, name: product.name });
         }
         total = Math.round((total + Number.EPSILON) * 100) / 100;
         if (input.initialPayment > total) throw new ApiError(400, "Первоначальная оплата не может превышать сумму продажи");
-        for (const item of prepared) {
-          const changed = await tx.stock.updateMany({
-            where: { productId: item.productId, warehouseId: input.warehouseId, quantity: { gte: item.quantity } },
-            data: { quantity: { decrement: item.quantity } }
-          });
-          if (!changed.count) throw new ApiError(409, `Остаток товара «${item.name}» изменился, повторите продажу`);
+        if (input.status === "completed") {
+          for (const item of prepared) {
+            const changed = await tx.stock.updateMany({
+              where: { productId: item.productId, warehouseId: input.warehouseId, quantity: { gte: item.quantity } },
+              data: { quantity: { decrement: item.quantity } }
+            });
+            if (!changed.count) throw new ApiError(409, `Остаток товара «${item.name}» изменился, повторите продажу`);
+          }
         }
         const sale = await tx.sale.create({ data: {
-          number, clientId: input.clientId, warehouseId: input.warehouseId, total, paidAmount: input.initialPayment,
+          number, clientId: input.clientId, warehouseId: input.warehouseId, status: input.status, total, paidAmount: input.initialPayment,
           items: { create: prepared.map(({ productId, quantity, discount, price }) => ({ productId, quantity, discount, price })) },
           ...(input.initialPayment > 0 ? { payments: { create: { amount: input.initialPayment, method: input.paymentMethod } } } : {})
         } });
-        for (const item of prepared) await tx.movement.create({ data: { type: "sale", productId: item.productId, warehouseId: input.warehouseId, quantity: -item.quantity, document: number } });
+        if (input.status === "completed") {
+          for (const item of prepared) await tx.movement.create({ data: { type: "sale", productId: item.productId, warehouseId: input.warehouseId, quantity: -item.quantity, document: number } });
+        }
         if (input.initialPayment > 0) await tx.financeOperation.create({ data: { type: "income", category: "Продажи", amount: input.initialPayment, description: "Оплата по реализации", document: number } });
-        return { id: sale.id, number, status: "completed", total, paidAmount: input.initialPayment,
-          debt: total - input.initialPayment, paymentStatus: input.initialPayment === total ? "paid" : input.initialPayment > 0 ? "partially_paid" : "unpaid" };
+        return { id: sale.id, number, status: sale.status, total, paidAmount: input.initialPayment,
+          debt: input.status === "completed" ? total - input.initialPayment : 0, paymentStatus: input.initialPayment === total ? "paid" : input.initialPayment > 0 ? "partially_paid" : "unpaid" };
       });
       res.status(201).json(result);
       return;
@@ -1261,9 +1272,11 @@ app.post("/api/sales", allowRoles("admin", "director", "manager"), async (req, r
     const prepared = input.items.map((item) => {
       const product = db.prepare("SELECT id, name, sale_price AS price FROM products WHERE id = ? AND active = 1").get(item.productId) as { id: number; name: string; price: number } | undefined;
       if (!product) throw new ApiError(400, `Товар #${item.productId} не найден`);
-      const balance = db.prepare("SELECT quantity FROM stock WHERE product_id = ? AND warehouse_id = ?").get(item.productId, input.warehouseId) as { quantity: number } | undefined;
-      if (!balance || balance.quantity < item.quantity) {
-        throw new ApiError(409, `Недостаточно товара «${product.name}»: доступно ${balance?.quantity ?? 0}`);
+      if (input.status === "completed") {
+        const balance = db.prepare("SELECT quantity FROM stock WHERE product_id = ? AND warehouse_id = ?").get(item.productId, input.warehouseId) as { quantity: number } | undefined;
+        if (!balance || balance.quantity < item.quantity) {
+          throw new ApiError(409, `Недостаточно товара «${product.name}»: доступно ${balance?.quantity ?? 0}`);
+        }
       }
       total += product.price * item.quantity * (1 - item.discount / 100);
       return { ...item, price: product.price };
@@ -1273,23 +1286,25 @@ app.post("/api/sales", allowRoles("admin", "director", "manager"), async (req, r
 
     db.exec("BEGIN IMMEDIATE");
     try {
-      const sale = db.prepare("INSERT INTO sales (number, client_id, warehouse_id, total, paid_amount) VALUES (?, ?, ?, ?, ?)")
-        .run(number, input.clientId, input.warehouseId, total, input.initialPayment);
+      const sale = db.prepare("INSERT INTO sales (number, client_id, warehouse_id, status, total, paid_amount) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(number, input.clientId, input.warehouseId, input.status, total, input.initialPayment);
       const saleId = Number(sale.lastInsertRowid);
       const addItem = db.prepare("INSERT INTO sale_items (sale_id, product_id, quantity, price, discount) VALUES (?, ?, ?, ?, ?)");
       const reduceStock = db.prepare("UPDATE stock SET quantity = quantity - ? WHERE product_id = ? AND warehouse_id = ?");
       const movement = db.prepare("INSERT INTO movements (type, product_id, warehouse_id, quantity, document) VALUES ('sale', ?, ?, ?, ?)");
       for (const item of prepared) {
         addItem.run(saleId, item.productId, item.quantity, item.price, item.discount);
-        reduceStock.run(item.quantity, item.productId, input.warehouseId);
-        movement.run(item.productId, input.warehouseId, -item.quantity, number);
+        if (input.status === "completed") {
+          reduceStock.run(item.quantity, item.productId, input.warehouseId);
+          movement.run(item.productId, input.warehouseId, -item.quantity, number);
+        }
       }
       if (input.initialPayment > 0) {
         db.prepare("INSERT INTO sale_payments (sale_id, amount, method) VALUES (?, ?, ?)").run(saleId, input.initialPayment, input.paymentMethod);
         db.prepare("INSERT INTO finance_operations (type, category, amount, description, document) VALUES ('income', 'Продажи', ?, 'Оплата по реализации', ?)").run(input.initialPayment, number);
       }
       db.exec("COMMIT");
-      res.status(201).json({ id: saleId, number, status: "completed", total, paidAmount: input.initialPayment, debt: total - input.initialPayment, paymentStatus: input.initialPayment === total ? "paid" : input.initialPayment > 0 ? "partially_paid" : "unpaid" });
+      res.status(201).json({ id: saleId, number, status: input.status, total, paidAmount: input.initialPayment, debt: input.status === "completed" ? total - input.initialPayment : 0, paymentStatus: input.initialPayment === total ? "paid" : input.initialPayment > 0 ? "partially_paid" : "unpaid" });
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
@@ -1297,6 +1312,67 @@ app.post("/api/sales", allowRoles("admin", "director", "manager"), async (req, r
   } catch (error) {
     next(error);
   }
+});
+
+app.post("/api/sales/:id/complete", allowRoles("admin", "director", "manager"), async (req, res, next) => {
+  try {
+    const saleId = Number(req.params.id);
+    if (!Number.isSafeInteger(saleId) || saleId <= 0) { res.status(400).json({ error: "Некорректный номер продажи" }); return; }
+    if (prisma) {
+      const completed = await prisma.$transaction(async (tx) => {
+        const sale = await tx.sale.findUnique({ where: { id: saleId }, include: { items: { include: { product: true } } } });
+        if (!sale) throw new ApiError(404, "Продажа не найдена");
+        if (sale.status !== "draft") throw new ApiError(409, "Провести можно только черновик продажи");
+        for (const item of sale.items) {
+          if (!item.product.active) throw new ApiError(409, `Товар «${item.product.name}» архивирован`);
+          const balance = await tx.stock.findUnique({ where: { productId_warehouseId: { productId: item.productId, warehouseId: sale.warehouseId } } });
+          if (!balance || balance.quantity < item.quantity) throw new ApiError(409, `Недостаточно товара «${item.product.name}»: доступно ${balance?.quantity ?? 0}`);
+        }
+        for (const item of sale.items) {
+          const changed = await tx.stock.updateMany({
+            where: { productId: item.productId, warehouseId: sale.warehouseId, quantity: { gte: item.quantity } },
+            data: { quantity: { decrement: item.quantity } }
+          });
+          if (!changed.count) throw new ApiError(409, `Остаток товара «${item.product.name}» изменился, повторите проведение`);
+        }
+        const changedSale = await tx.sale.updateMany({ where: { id: saleId, status: "draft" }, data: { status: "completed" } });
+        if (!changedSale.count) throw new ApiError(409, "Продажа уже изменилась; обновите список и повторите действие");
+        for (const item of sale.items) await tx.movement.create({ data: { type: "sale", productId: item.productId, warehouseId: sale.warehouseId, quantity: -item.quantity, document: sale.number } });
+        return { id: sale.id, number: sale.number, status: "completed", total: sale.total, paidAmount: sale.paidAmount,
+          debt: Math.max(0, sale.total - sale.paidAmount), paymentStatus: sale.paidAmount >= sale.total ? "paid" : sale.paidAmount > 0 ? "partially_paid" : "unpaid" };
+      });
+      res.json(completed);
+      return;
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const sale = db.prepare("SELECT id, number, warehouse_id AS warehouseId, status, total, paid_amount AS paidAmount FROM sales WHERE id = ?")
+        .get(saleId) as { id: number; number: string; warehouseId: number; status: string; total: number; paidAmount: number } | undefined;
+      if (!sale) { db.exec("ROLLBACK"); res.status(404).json({ error: "Продажа не найдена" }); return; }
+      if (sale.status !== "draft") { db.exec("ROLLBACK"); res.status(409).json({ error: "Провести можно только черновик продажи" }); return; }
+      const items = db.prepare(`SELECT si.product_id AS productId, si.quantity, p.name, p.active
+        FROM sale_items si JOIN products p ON p.id = si.product_id WHERE si.sale_id = ?`).all(saleId) as Array<{ productId: number; quantity: number; name: string; active: number }>;
+      for (const item of items) {
+        if (!item.active) { db.exec("ROLLBACK"); res.status(409).json({ error: `Товар «${item.name}» архивирован` }); return; }
+        const balance = db.prepare("SELECT quantity FROM stock WHERE product_id = ? AND warehouse_id = ?").get(item.productId, sale.warehouseId) as { quantity: number } | undefined;
+        if (!balance || balance.quantity < item.quantity) {
+          db.exec("ROLLBACK"); res.status(409).json({ error: `Недостаточно товара «${item.name}»: доступно ${balance?.quantity ?? 0}` }); return;
+        }
+      }
+      const decrement = db.prepare("UPDATE stock SET quantity = quantity - ? WHERE product_id = ? AND warehouse_id = ? AND quantity >= ?");
+      const movement = db.prepare("INSERT INTO movements (type, product_id, warehouse_id, quantity, document) VALUES ('sale', ?, ?, ?, ?)");
+      for (const item of items) {
+        if (!decrement.run(item.quantity, item.productId, sale.warehouseId, item.quantity).changes) {
+          db.exec("ROLLBACK"); res.status(409).json({ error: `Остаток товара «${item.name}» изменился; обновите список` }); return;
+        }
+        movement.run(item.productId, sale.warehouseId, -item.quantity, sale.number);
+      }
+      db.prepare("UPDATE sales SET status = 'completed' WHERE id = ? AND status = 'draft'").run(saleId);
+      db.exec("COMMIT");
+      res.json({ id: sale.id, number: sale.number, status: "completed", total: sale.total, paidAmount: sale.paidAmount,
+        debt: Math.max(0, sale.total - sale.paidAmount), paymentStatus: sale.paidAmount >= sale.total ? "paid" : sale.paidAmount > 0 ? "partially_paid" : "unpaid" });
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+  } catch (error) { next(error); }
 });
 
 app.get("/api/sales/:id/payments", allowRoles("admin", "director", "accountant", "manager"), async (req, res, next) => {
@@ -1324,6 +1400,7 @@ app.post("/api/sales/:id/payments", allowRoles("admin", "director", "manager", "
       const result = await prisma.$transaction(async (tx) => {
         const sale = await tx.sale.findUnique({ where: { id: saleId } });
         if (!sale) throw new ApiError(404, "Продажа не найдена");
+        if (sale.status !== "completed") throw new ApiError(409, "Сначала проведите продажу, затем принимайте оплату");
         const balance = Math.round((sale.total - sale.paidAmount + Number.EPSILON) * 100) / 100;
         if (input.amount > balance) throw new ApiError(409, `Сумма платежа превышает долг ${balance.toFixed(2)}`);
         const paidAmount = Math.round((sale.paidAmount + input.amount + Number.EPSILON) * 100) / 100;
@@ -1338,9 +1415,10 @@ app.post("/api/sales/:id/payments", allowRoles("admin", "director", "manager", "
     }
     db.exec("BEGIN IMMEDIATE");
     try {
-      const sale = db.prepare("SELECT number, total, paid_amount AS paidAmount FROM sales WHERE id = ?")
-        .get(saleId) as { number: string; total: number; paidAmount: number } | undefined;
+      const sale = db.prepare("SELECT number, status, total, paid_amount AS paidAmount FROM sales WHERE id = ?")
+        .get(saleId) as { number: string; status: string; total: number; paidAmount: number } | undefined;
       if (!sale) { db.exec("ROLLBACK"); res.status(404).json({ error: "Продажа не найдена" }); return; }
+      if (sale.status !== "completed") { db.exec("ROLLBACK"); res.status(409).json({ error: "Сначала проведите продажу, затем принимайте оплату" }); return; }
       const balance = Math.round((sale.total - sale.paidAmount + Number.EPSILON) * 100) / 100;
       if (input.amount > balance) { db.exec("ROLLBACK"); res.status(409).json({ error: `Сумма платежа превышает долг ${balance.toFixed(2)}` }); return; }
       const payment = db.prepare("INSERT INTO sale_payments (sale_id, amount, method, reference) VALUES (?, ?, ?, ?)")

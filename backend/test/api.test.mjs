@@ -143,6 +143,47 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   });
   assert.equal(insufficientSale.status, 409);
 
+  const beforeDraft = await json(await call("/stock", { token: adminToken }));
+  const productTwoBeforeDraft = beforeDraft.find((row) => row.productId === 2 && row.warehouseId === 1).quantity;
+  const draftResponse = await call("/sales", { method: "POST", token: adminToken, body: {
+    status: "draft", clientId: 1, warehouseId: 1,
+    items: [{ productId: 2, quantity: 1, discount: 0 }]
+  } });
+  const draft = await json(draftResponse);
+  assert.equal(draftResponse.status, 201);
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.total, 17_990);
+  assert.equal(draft.debt, 0, "draft sale amounts are not outstanding receivables before conducting");
+  stock = await json(await call("/stock", { token: adminToken }));
+  assert.equal(stock.find((row) => row.productId === 2 && row.warehouseId === 1).quantity, productTwoBeforeDraft,
+    "saving a sale draft must not change stock");
+  const reportWithDraft = await json(await call("/reports?from=2020-01-01&to=2030-12-31", { token: adminToken }));
+  assert.equal(reportWithDraft.summary.salesCount, 0, "sales reports must ignore unposted drafts");
+  assert.equal((await call(`/sales/${draft.id}/payments`, { method: "POST", token: adminToken,
+    body: { amount: 1, method: "cash" } })).status, 409, "draft sales cannot receive payments");
+  const completedDraft = await call(`/sales/${draft.id}/complete`, { method: "POST", token: adminToken, body: {} });
+  assert.equal((await json(completedDraft)).status, "completed");
+  assert.equal((await call(`/sales/${draft.id}/complete`, { method: "POST", token: adminToken, body: {} })).status, 409,
+    "a completed sale cannot be conducted twice");
+  stock = await json(await call("/stock", { token: adminToken }));
+  assert.equal(stock.find((row) => row.productId === 2 && row.warehouseId === 1).quantity, productTwoBeforeDraft - 1,
+    "conducting a sale draft must deduct stock once");
+  const draftPayment = await call(`/sales/${draft.id}/payments`, { method: "POST", token: adminToken,
+    body: { amount: draft.total, method: "card" } });
+  assert.equal(draftPayment.status, 201);
+
+  const unavailableDraftResponse = await call("/sales", { method: "POST", token: adminToken, body: {
+    status: "draft", clientId: 1, warehouseId: 1,
+    items: [{ productId: 1, quantity: 1_000_000, discount: 0 }]
+  } });
+  const unavailableDraft = await json(unavailableDraftResponse);
+  assert.equal(unavailableDraftResponse.status, 201, "a draft can be saved before stock availability is checked");
+  assert.equal((await call(`/sales/${unavailableDraft.id}/complete`, { method: "POST", token: adminToken, body: {} })).status, 409,
+    "conducting a draft must reject insufficient stock");
+  const afterFailedConduct = await json(await call("/stock", { token: adminToken }));
+  assert.equal(afterFailedConduct.find((row) => row.productId === 1 && row.warehouseId === 1).quantity, sourceBefore + 1,
+    "a failed draft conduct must leave stock unchanged");
+
   const saleResponse = await call("/sales", {
     method: "POST", token: adminToken,
     body: { clientId: 1, warehouseId: 1, initialPayment: 100, paymentMethod: "cash", items: [{ productId: 2, quantity: 2, discount: 10 }] }
@@ -167,14 +208,14 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.equal((await call("/reports?from=2025-03-02&to=2025-03-01", { token: adminToken })).status, 400,
     "report filters must reject reversed date ranges");
   const reports = await json(await call("/reports?from=2020-01-01&to=2030-12-31", { token: adminToken }));
-  assert.equal(reports.summary.salesCount, 1);
-  assert.equal(reports.summary.revenue, sale.total);
-  assert.equal(reports.summary.received, sale.total);
+  assert.equal(reports.summary.salesCount, 2);
+  assert.equal(reports.summary.revenue, sale.total + draft.total);
+  assert.equal(reports.summary.received, sale.total + draft.total);
   assert.equal(reports.summary.debt, 0);
   assert.ok(Array.isArray(reports.stockByWarehouse), "reports include current stock totals by warehouse");
   const today = new Date().toISOString().slice(0, 10);
   const todayReports = await json(await call(`/reports?from=${today}&to=${today}`, { token: adminToken }));
-  assert.equal(todayReports.summary.salesCount, 1, "custom one-day report includes the sale created today");
+  assert.equal(todayReports.summary.salesCount, 2, "custom one-day report includes both sales conducted today");
 
   const accountantCreated = await call("/auth/users", {
     method: "POST", token: adminToken,
@@ -187,6 +228,8 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.equal((await call("/warehouses", { token: accountantLogin.data.token })).status, 200,
     "accountants need the warehouse directory to create purchases");
   assert.equal((await call("/sales", { method: "POST", token: accountantLogin.data.token, body: {} })).status, 403);
+  assert.equal((await call(`/sales/${unavailableDraft.id}/complete`, { method: "POST", token: accountantLogin.data.token, body: {} })).status, 403,
+    "accountants cannot conduct sales");
   assert.equal((await call("/purchases", { method: "POST", token: accountantLogin.data.token,
     body: { supplierId: 3, warehouseId: 1, items: [{ productId: 1, quantity: 1, price: 100 }] } })).status, 201);
   const expenseResponse = await call("/finances", { method: "POST", token: accountantLogin.data.token,
@@ -200,4 +243,5 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.ok(movements.items.some((row) => row.type === "receipt" && row.quantity === 3));
   assert.ok(movements.items.some((row) => row.type === "transfer" && row.quantity === -2));
   assert.ok(movements.items.some((row) => row.type === "sale" && row.quantity === -2));
+  assert.ok(movements.items.some((row) => row.type === "sale" && row.quantity === -1));
 });

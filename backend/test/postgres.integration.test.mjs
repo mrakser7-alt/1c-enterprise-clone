@@ -116,6 +116,36 @@ test("ERP API stores authentication, catalog and warehouse workflows in PostgreS
   assert.equal((await call(`/purchases/${purchase.id}/receive`, { method: "POST", token, body: {} })).status, 200);
   assert.equal((await call(`/purchases/${purchase.id}/receive`, { method: "POST", token, body: {} })).status, 409);
 
+  const stockBeforeDraft = (await db.query("SELECT quantity FROM stock WHERE product_id=$1 AND warehouse_id=$2", [product.rows[0].id, warehouses.rows[0].id])).rows[0].quantity;
+  const draftResponse = await call("/sales", { method: "POST", token, body: {
+    status: "draft", clientId: client.rows[0].id, warehouseId: warehouses.rows[0].id,
+    items: [{ productId: product.rows[0].id, quantity: 3, discount: 10 }]
+  } });
+  assert.equal(draftResponse.status, 201);
+  const draft = await draftResponse.json();
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.debt, 0);
+  assert.equal((await db.query("SELECT quantity FROM stock WHERE product_id=$1 AND warehouse_id=$2", [product.rows[0].id, warehouses.rows[0].id])).rows[0].quantity, stockBeforeDraft,
+    "PostgreSQL sale drafts must leave stock unchanged");
+  assert.equal((await call(`/sales/${draft.id}/payments`, { method: "POST", token, body: { amount: 1, method: "cash" } })).status, 409);
+  const completedDraft = await call(`/sales/${draft.id}/complete`, { method: "POST", token, body: {} });
+  assert.equal(completedDraft.status, 200, await completedDraft.text());
+  assert.equal((await call(`/sales/${draft.id}/complete`, { method: "POST", token, body: {} })).status, 409);
+  assert.equal((await db.query("SELECT quantity FROM stock WHERE product_id=$1 AND warehouse_id=$2", [product.rows[0].id, warehouses.rows[0].id])).rows[0].quantity, stockBeforeDraft - 3,
+    "PostgreSQL must deduct draft sale stock exactly once");
+  assert.equal((await call(`/sales/${draft.id}/payments`, { method: "POST", token, body: { amount: draft.total, method: "card" } })).status, 201);
+
+  const unavailableDraftResponse = await call("/sales", { method: "POST", token, body: {
+    status: "draft", clientId: client.rows[0].id, warehouseId: warehouses.rows[0].id,
+    items: [{ productId: unavailableProduct.rows[0].id, quantity: 1 }]
+  } });
+  assert.equal(unavailableDraftResponse.status, 201);
+  const unavailableDraft = await unavailableDraftResponse.json();
+  assert.equal((await call(`/sales/${unavailableDraft.id}/complete`, { method: "POST", token, body: {} })).status, 409,
+    "PostgreSQL must reject conducting a draft with no stock");
+  assert.equal((await db.query("SELECT quantity FROM stock WHERE product_id=$1 AND warehouse_id=$2", [product.rows[0].id, warehouses.rows[0].id])).rows[0].quantity, stockBeforeDraft - 3,
+    "failed PostgreSQL draft conduct must not change unrelated stock");
+
   const saleResponse = await call("/sales", { method: "POST", token, body: {
     clientId: client.rows[0].id, warehouseId: warehouses.rows[0].id, initialPayment: 10,
     items: [{ productId: product.rows[0].id, quantity: 2, discount: 0 }]
@@ -145,7 +175,10 @@ test("ERP API stores authentication, catalog and warehouse workflows in PostgreS
     assert.equal((await call(path, { token })).status, 200, path);
   }
   const dashboard = await (await call("/dashboard", { token })).json();
-  assert.equal(dashboard.salesByDay.reduce((sum, row) => sum + row.value, 0), sale.total, "dashboard chart is derived from actual PostgreSQL sales");
+  assert.equal(dashboard.salesByDay.reduce((sum, row) => sum + row.value, 0), sale.total + draft.total, "dashboard chart includes only conducted PostgreSQL sales");
+  const report = await (await call("/reports?from=2020-01-01&to=2030-12-31", { token })).json();
+  assert.equal(report.summary.salesCount, 2, "reports include the conducted draft and immediate sale, but not unposted drafts");
+  assert.equal(report.summary.revenue, sale.total + draft.total);
   assert.equal((await call("/not-a-route", { token })).status, 404);
   assert.equal(existsSync(sqlitePath), false, "PostgreSQL mode must not create or write a SQLite database");
   assert.ok(category.rows[0].id);
