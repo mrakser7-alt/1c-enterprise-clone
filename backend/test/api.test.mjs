@@ -162,11 +162,19 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   const payments = await json(await call(`/sales/${sale.id}/payments`, { token: adminToken }));
   assert.equal(payments.length, 2);
 
+  assert.equal((await call("/reports?from=2025-02-31&to=2025-03-01", { token: adminToken })).status, 400,
+    "report filters must reject impossible calendar dates");
+  assert.equal((await call("/reports?from=2025-03-02&to=2025-03-01", { token: adminToken })).status, 400,
+    "report filters must reject reversed date ranges");
   const reports = await json(await call("/reports?from=2020-01-01&to=2030-12-31", { token: adminToken }));
   assert.equal(reports.summary.salesCount, 1);
   assert.equal(reports.summary.revenue, sale.total);
   assert.equal(reports.summary.received, sale.total);
   assert.equal(reports.summary.debt, 0);
+  assert.ok(Array.isArray(reports.stockByWarehouse), "reports include current stock totals by warehouse");
+  const today = new Date().toISOString().slice(0, 10);
+  const todayReports = await json(await call(`/reports?from=${today}&to=${today}`, { token: adminToken }));
+  assert.equal(todayReports.summary.salesCount, 1, "custom one-day report includes the sale created today");
 
   const accountantCreated = await call("/auth/users", {
     method: "POST", token: adminToken,

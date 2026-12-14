@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ArrowDownLeft, ArrowRightLeft, ArrowUpRight, BarChart3, Boxes, Check, CircleDollarSign,
   ClipboardList, Download, FileText, LayoutDashboard, LogOut, Package, Plus, Search,
@@ -14,10 +14,15 @@ type Partner = { id: number; type: "client" | "supplier"; name: string; inn: str
 type StockRow = { productId: number; sku: string; name: string; category: string; warehouseId: number; warehouse: string; quantity: number; minStock: number; purchasePrice: number };
 type Sale = { id: number; number: string; clientId: number; client: string; warehouseId: number; warehouse: string; status: string; total: number; paidAmount: number; debt: number; paymentStatus: "paid" | "partially_paid" | "unpaid"; createdAt: string };
 type Purchase = { id: number; number: string; supplierId: number; supplier: string; warehouseId: number; warehouse: string; status: "draft" | "received"; total: number; createdAt: string; items: Array<{ productId: number; product: string; quantity: number; price: number }> };
-type Report = { period: { from: string; to: string }; summary: { salesCount: number; revenue: number; received: number; debt: number; averageCheck: number }; revenueByDay: Array<{ day: string; revenue: number; received: number; salesCount: number }>; stockSummary: { units: number; purchaseValue: number; lowStockCount: number; productCount: number }; popularProducts: Array<{ productId: number; sku: string; name: string; quantitySold: number; revenue: number; salesCount: number }> };
+type Report = { period: { from: string; to: string }; summary: { salesCount: number; revenue: number; received: number; debt: number; averageCheck: number }; revenueByDay: Array<{ day: string; revenue: number; received: number; salesCount: number }>; stockSummary: { units: number; purchaseValue: number; lowStockCount: number; productCount: number }; stockByWarehouse: Array<{ warehouseId: number; warehouse: string; productCount: number; units: number; purchaseValue: number }>; popularProducts: Array<{ productId: number; sku: string; name: string; quantitySold: number; revenue: number; salesCount: number }> };
 type WorkspaceData = { dashboard: Dashboard | null; products: Product[]; warehouses: Warehouse[]; categories: Array<{ id: number; name: string }>; partners: Partner[]; stock: StockRow[]; movements: Movement[]; sales: Sale[]; purchases: Purchase[]; finances: Finance[]; report: Report | null };
 
 const emptyData: WorkspaceData = { dashboard: null, products: [], warehouses: [], categories: [], partners: [], stock: [], movements: [], sales: [], purchases: [], finances: [], report: null };
+const currentMonthPeriod = () => {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return { from: `${today.slice(0, 7)}-01`, to: today };
+};
 const money = (amount: number) => new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 }).format(amount);
 const dates = (value: string) => new Date(value.replace(" ", "T")).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" });
 const roles: Role[] = ["admin", "director", "accountant", "manager", "storekeeper"];
@@ -48,11 +53,15 @@ function LiveWorkspace() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
+  const [reportPeriod, setReportPeriod] = useState(currentMonthPeriod);
+  const [reportDraft, setReportDraft] = useState(currentMonthPeriod);
   const [modal, setModal] = useState<{ type: string; id?: number } | null>(null);
+  const refreshSequence = useRef(0);
 
-  const logout = useCallback(() => { clearSession(); setSession(null); setData(emptyData); setPage("dashboard"); }, []);
+  const logout = useCallback(() => { refreshSequence.current++; clearSession(); setSession(null); setData(emptyData); setPage("dashboard"); }, []);
   const refresh = useCallback(async () => {
     if (!session) return;
+    const sequence = ++refreshSequence.current;
     setLoading(true);
     setError("");
     const role = session.user.role;
@@ -73,9 +82,11 @@ function LiveWorkspace() {
     if (["admin", "director", "manager", "storekeeper"].includes(role)) tasks.push(["categories", apiRequest<Array<{ id: number; name: string }>>("/categories")]);
     if (["admin", "director", "accountant", "manager"].includes(role)) {
       tasks.push(["dashboard", apiRequest<Dashboard>("/dashboard")]);
-      tasks.push(["report", apiRequest<Report>("/reports")]);
+      const params = new URLSearchParams(reportPeriod);
+      tasks.push(["report", apiRequest<Report>(`/reports?${params.toString()}`)]);
     }
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
+    if (sequence !== refreshSequence.current) return;
     if (results.some((result) => result.status === "rejected" && result.reason instanceof ApiError && result.reason.status === 401)) {
       setLoading(false);
       return;
@@ -90,7 +101,7 @@ function LiveWorkspace() {
     const failure = results.find((result) => result.status === "rejected");
     if (failure?.status === "rejected") setError(failure.reason instanceof Error ? failure.reason.message : "Не удалось загрузить часть данных");
     setLoading(false);
-  }, [session]);
+  }, [session, reportPeriod]);
 
   useEffect(() => {
     if (!session) return;
@@ -152,7 +163,7 @@ function LiveWorkspace() {
         {page === "sales" && <SalesPage sales={data.sales} canCreate={["admin", "director", "manager"].includes(session.user.role)} onAdd={() => setModal({ type: "sale" })} onPay={(id) => setModal({ type: "payment", id })} />}
         {page === "purchases" && <PurchasesPage purchases={data.purchases} canCreate={["admin", "director", "manager", "accountant"].includes(session.user.role)} canReceive={["admin", "director", "manager", "storekeeper"].includes(session.user.role)} onAdd={() => setModal({ type: "purchase" })} onReceive={(id) => void run(() => apiRequest(`/purchases/${id}/receive`, { method: "POST", body: {} }), "Поступление проведено, остатки обновлены")} />}
         {page === "finance" && <FinancePage finances={data.finances} onAdd={() => setModal({ type: "expense" })} />}
-        {page === "reports" && <ReportsPage report={data.report} />}
+        {page === "reports" && <ReportsPage report={data.report} period={reportDraft} loading={loading} onPeriodChange={setReportDraft} onApply={() => { if (reportDraft.from > reportDraft.to) { setError("Начало периода не может быть позже его окончания"); return; } setError(""); setReportPeriod(reportDraft); }} />}
         {page === "partners" && <PartnersPage partners={data.partners} canEdit={true} canDelete={["admin", "director"].includes(session.user.role)} onAdd={() => setModal({ type: "partner" })} onEdit={(id) => setModal({ type: "partner", id })} onDelete={(id) => window.confirm("Удалить контрагента?") && void run(() => apiRequest(`/partners/${id}`, { method: "DELETE" }), "Контрагент удалён")} />}
         {page === "employees" && <EmployeesPage onAdd={() => setModal({ type: "employee" })} />}
       </div>
@@ -214,9 +225,21 @@ function FinancePage({ finances, onAdd }: { finances: Finance[]; onAdd: () => vo
   return <><p className="live-summary-note">Итоги рассчитаны по последним {finances.length} операциям журнала.</p><section className="finance-summary"><article><ArrowDownLeft /><span>Поступления</span><strong>{money(income)}</strong></article><article><ArrowUpRight /><span>Расходы</span><strong>{money(expense)}</strong></article><article className="dark-card"><CircleDollarSign /><span>Денежный поток</span><strong>{money(income - expense)}</strong></article></section><section className="panel table-panel"><div className="table-toolbar"><span className="live-count">Последние {finances.length} операций</span><button className="primary" onClick={onAdd}><Plus size={16} /> Новый расход</button></div><div className="table-scroll"><table><thead><tr><th>Операция</th><th>Категория</th><th>Документ</th><th>Дата</th><th>Сумма</th></tr></thead><tbody>{finances.map((row) => <tr key={row.id}><td>{row.description}</td><td>{row.category}</td><td>{row.document ?? "—"}</td><td>{dates(row.createdAt)}</td><td className={row.type === "income" ? "positive" : "negative"}>{row.type === "income" ? "+" : "−"}{money(row.amount)}</td></tr>)}</tbody></table>{finances.length === 0 && <EmptyState title="Финансовых операций пока нет" />}</div></section></>;
 }
 
-function ReportsPage({ report }: { report: Report | null }) {
-  if (!report) return <EmptyState title="Отчёт недоступен для этой роли" />;
-  return <><section className="metrics-grid"><Metric label="Выручка" value={money(report.summary.revenue)} detail={`${report.period.from} — ${report.period.to}`} icon={ArrowUpRight} /><Metric label="Получено" value={money(report.summary.received)} detail="оплаты покупателей" icon={ArrowDownLeft} /><Metric label="Задолженность" value={money(report.summary.debt)} detail="неоплаченный остаток" icon={CircleDollarSign} /><Metric label="Средний чек" value={money(report.summary.averageCheck)} detail={`${report.summary.salesCount} продаж`} icon={ShoppingCart} /></section><section className="reports-grid"><article className="panel chart-panel"><div className="panel-head"><div><h2>Выручка и оплаты</h2><p>За выбранный отчётный период</p></div></div><div className="chart-wrap large"><ResponsiveContainer width="100%" height="100%"><AreaChart data={report.revenueByDay}><CartesianGrid stroke="#eceee9" vertical={false} /><XAxis dataKey="day" axisLine={false} tickLine={false} /><YAxis axisLine={false} tickLine={false} /><Tooltip formatter={(value) => money(Number(value))} /><Area type="monotone" dataKey="revenue" stroke="#58731b" fill="#dfff9b" /></AreaChart></ResponsiveContainer></div></article><article className="panel ranking"><div className="panel-head"><div><h2>Популярные товары</h2><p>По количеству продаж</p></div></div>{report.popularProducts.map((item, index) => <div key={item.productId}><b>{index + 1}</b><span><strong>{item.name}</strong><small>{item.quantitySold} шт. · {item.salesCount} продаж</small></span><em>{money(item.revenue)}</em></div>)}{report.popularProducts.length === 0 && <p className="live-empty-inline">В этом периоде продаж нет.</p>}</article></section><section className="panel live-stock-summary"><Package /><span>Остаток: {report.stockSummary.units} шт. в {report.stockSummary.productCount} позициях · оценка по закупочной цене {money(report.stockSummary.purchaseValue)} · ниже минимума {report.stockSummary.lowStockCount}</span></section></>;
+function ReportsPage({ report, period, loading, onPeriodChange, onApply }: { report: Report | null; period: { from: string; to: string }; loading: boolean; onPeriodChange: (period: { from: string; to: string }) => void; onApply: () => void }) {
+  return <>
+    <form className="panel report-period-bar" onSubmit={(event) => { event.preventDefault(); onApply(); }}>
+      <label>С даты<input type="date" required value={period.from} max={period.to} onChange={(event) => onPeriodChange({ ...period, from: event.target.value })} /></label>
+      <label>По дату<input type="date" required value={period.to} min={period.from} onChange={(event) => onPeriodChange({ ...period, to: event.target.value })} /></label>
+      <button className="primary" disabled={loading}><Check size={16} /> {loading ? "Обновляем…" : "Показать отчёт"}</button>
+      {report && <span>Период отчёта: {report.period.from} — {report.period.to}</span>}
+    </form>
+    {!report ? <EmptyState title="Отчёт загружается или недоступен для этой роли" /> : <>
+      <section className="metrics-grid"><Metric label="Выручка" value={money(report.summary.revenue)} detail={`${report.summary.salesCount} продаж`} icon={ArrowUpRight} /><Metric label="Получено" value={money(report.summary.received)} detail="оплаты покупателей" icon={ArrowDownLeft} /><Metric label="Задолженность" value={money(report.summary.debt)} detail="неоплаченный остаток" icon={CircleDollarSign} /><Metric label="Средний чек" value={money(report.summary.averageCheck)} detail={`${report.period.from} — ${report.period.to}`} icon={ShoppingCart} /></section>
+      <section className="reports-grid"><article className="panel chart-panel"><div className="panel-head"><div><h2>Выручка и оплаты</h2><p>По дате оформления продажи</p></div></div><div className="chart-wrap large"><ResponsiveContainer width="100%" height="100%"><AreaChart data={report.revenueByDay}><CartesianGrid stroke="#eceee9" vertical={false} /><XAxis dataKey="day" axisLine={false} tickLine={false} /><YAxis axisLine={false} tickLine={false} /><Tooltip formatter={(value) => money(Number(value))} /><Area type="monotone" dataKey="revenue" name="Выручка" stroke="#58731b" fill="#dfff9b" /><Area type="monotone" dataKey="received" name="Получено" stroke="#547ca6" fill="#dcecff" /></AreaChart></ResponsiveContainer></div></article><article className="panel ranking"><div className="panel-head"><div><h2>Популярные товары</h2><p>По количеству продаж за период</p></div></div>{report.popularProducts.map((item, index) => <div key={item.productId}><b>{index + 1}</b><span><strong>{item.name}</strong><small>{item.quantitySold} шт. · {item.salesCount} продаж</small></span><em>{money(item.revenue)}</em></div>)}{report.popularProducts.length === 0 && <p className="live-empty-inline">В этом периоде продаж нет.</p>}</article></section>
+      <section className="panel table-panel report-warehouse-panel"><div className="panel-head"><div><h2>Запасы по складам</h2><p>Текущие остатки, независимо от выбранного периода продаж</p></div></div><div className="table-scroll"><table><thead><tr><th>Склад</th><th>Позиции</th><th>Единицы товара</th><th>Оценка по закупке</th></tr></thead><tbody>{report.stockByWarehouse.map((row) => <tr key={row.warehouseId}><td><strong>{row.warehouse}</strong></td><td>{row.productCount}</td><td>{row.units}</td><td>{money(row.purchaseValue)}</td></tr>)}</tbody></table>{report.stockByWarehouse.length === 0 && <p className="live-empty-inline">Склады пока не добавлены.</p>}</div></section>
+      <section className="panel live-stock-summary"><Package /><span>Всего: {report.stockSummary.units} шт. в {report.stockSummary.productCount} позициях · оценка по закупочной цене {money(report.stockSummary.purchaseValue)} · ниже минимума {report.stockSummary.lowStockCount}</span></section>
+    </>}
+  </>;
 }
 
 function PartnersPage({ partners, canEdit, canDelete, onAdd, onEdit, onDelete }: { partners: Partner[]; canEdit: boolean; canDelete: boolean; onAdd: () => void; onEdit: (id: number) => void; onDelete: (id: number) => void }) {
@@ -288,7 +311,24 @@ function Field({ label, name, defaultValue, type = "text", required = false, ...
 function SelectField({ label, name, options, required = false, selected }: { label: string; name: string; options: Array<[string, string]>; required?: boolean; selected?: string }): ReactNode { return <label className="live-field">{label}<select name={name} required={required} defaultValue={selected ?? options[0]?.[0] ?? ""} disabled={options.length === 0}>{options.map(([value, title]) => <option value={value} key={value}>{title}</option>)}</select>{options.length === 0 && <small>Сначала добавьте подходящую запись.</small>}</label>; }
 
 function exportCurrent(page: Page, data: WorkspaceData) {
-  const rows: unknown[] = page === "products" ? data.products : page === "warehouse" ? data.stock : page === "sales" ? data.sales : page === "purchases" ? data.purchases : page === "finance" ? data.finances : page === "partners" ? data.partners : page === "reports" ? data.report?.revenueByDay ?? [] : data.movements;
+  const reportRows: unknown[] = data.report ? [
+    ...[
+      ["Период с", data.report.period.from],
+      ["Период по", data.report.period.to],
+      ["Количество продаж", data.report.summary.salesCount],
+      ["Выручка", data.report.summary.revenue],
+      ["Получено", data.report.summary.received],
+      ["Задолженность", data.report.summary.debt],
+      ["Средний чек", data.report.summary.averageCheck],
+      ["Количество единиц в остатке", data.report.stockSummary.units],
+      ["Стоимость остатков по закупке", data.report.stockSummary.purchaseValue],
+      ["Позиций ниже минимума", data.report.stockSummary.lowStockCount]
+    ].map(([label, value]) => ({ раздел: "Итоги", показатель: label, значение: value })),
+    ...data.report.revenueByDay.map((row) => ({ раздел: "Выручка по дням", дата: row.day, выручка: row.revenue, получено: row.received, продаж: row.salesCount })),
+    ...data.report.popularProducts.map((row) => ({ раздел: "Популярные товары", артикул: row.sku, товар: row.name, продано: row.quantitySold, выручка: row.revenue, продаж: row.salesCount })),
+    ...data.report.stockByWarehouse.map((row) => ({ раздел: "Запасы по складам", склад: row.warehouse, позиций: row.productCount, единиц: row.units, стоимость: row.purchaseValue }))
+  ] : [];
+  const rows: unknown[] = page === "products" ? data.products : page === "warehouse" ? data.stock : page === "sales" ? data.sales : page === "purchases" ? data.purchases : page === "finance" ? data.finances : page === "partners" ? data.partners : page === "reports" ? reportRows : data.movements;
   if (!rows.length) return;
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row as Record<string, unknown>)))];
   const csv = [columns.join(";"), ...rows.map((row) => columns.map((column) => {
