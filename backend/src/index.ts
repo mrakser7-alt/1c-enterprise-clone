@@ -44,7 +44,7 @@ app.post("/api/auth/login", async (req, res, next) => {
     const user = prisma
       ? await prisma.user.findFirst({ where: { email: email.trim().toLowerCase(), active: true } })
       : db.prepare("SELECT id, email, name, password_hash, role FROM users WHERE email = ? AND active = 1")
-        .get(email.trim()) as { id: number; email: string; name: string; password_hash: string; role: Role } | undefined;
+        .get(email.trim().toLowerCase()) as { id: number; email: string; name: string; password_hash: string; role: Role } | undefined;
     const passwordHash = user && ("passwordHash" in user ? user.passwordHash : user.password_hash);
     if (!user || !passwordHash || !(await compare(password, passwordHash))) {
       res.status(401).json({ error: "Неверный email или пароль" });
@@ -413,6 +413,21 @@ app.post("/api/auth/users", allowRoles("admin"), async (req, res, next) => {
     }
     next(error);
   }
+});
+
+app.get("/api/auth/users", allowRoles("admin"), async (_req, res, next) => {
+  try {
+    if (prisma) {
+      const users = await prisma.user.findMany({
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        select: { id: true, email: true, name: true, role: true, active: true, createdAt: true }
+      });
+      res.json(users);
+      return;
+    }
+    const users = db.prepare("SELECT id, email, name, role, active, created_at AS createdAt FROM users ORDER BY name, id").all();
+    res.json(users);
+  } catch (error) { next(error); }
 });
 
 app.get("/api/dashboard", allowRoles("admin", "director", "accountant", "manager"), (_req, res) => {

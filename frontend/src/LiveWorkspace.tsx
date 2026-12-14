@@ -11,13 +11,14 @@ import type { Dashboard, Finance, Movement, Product } from "./lib/data";
 type Page = "dashboard" | "products" | "warehouse" | "sales" | "purchases" | "finance" | "reports" | "partners" | "employees";
 type Warehouse = { id: number; name: string; address: string; responsible: string };
 type Partner = { id: number; type: "client" | "supplier"; name: string; inn: string; phone: string; email: string };
+type Employee = { id: number; name: string; email: string; role: Role; active: boolean; createdAt: string };
 type StockRow = { productId: number; sku: string; name: string; category: string; warehouseId: number; warehouse: string; quantity: number; minStock: number; purchasePrice: number };
 type Sale = { id: number; number: string; clientId: number; client: string; warehouseId: number; warehouse: string; status: "draft" | "completed"; total: number; paidAmount: number; debt: number; paymentStatus: "paid" | "partially_paid" | "unpaid"; createdAt: string };
 type Purchase = { id: number; number: string; supplierId: number; supplier: string; warehouseId: number; warehouse: string; status: "draft" | "received"; total: number; createdAt: string; items: Array<{ productId: number; product: string; quantity: number; price: number }> };
 type Report = { period: { from: string; to: string }; summary: { salesCount: number; revenue: number; received: number; debt: number; averageCheck: number }; revenueByDay: Array<{ day: string; revenue: number; received: number; salesCount: number }>; stockSummary: { units: number; purchaseValue: number; lowStockCount: number; productCount: number }; stockByWarehouse: Array<{ warehouseId: number; warehouse: string; productCount: number; units: number; purchaseValue: number }>; popularProducts: Array<{ productId: number; sku: string; name: string; quantitySold: number; revenue: number; salesCount: number }> };
-type WorkspaceData = { dashboard: Dashboard | null; products: Product[]; warehouses: Warehouse[]; categories: Array<{ id: number; name: string }>; partners: Partner[]; stock: StockRow[]; movements: Movement[]; sales: Sale[]; purchases: Purchase[]; finances: Finance[]; report: Report | null };
+type WorkspaceData = { dashboard: Dashboard | null; products: Product[]; warehouses: Warehouse[]; categories: Array<{ id: number; name: string }>; partners: Partner[]; employees: Employee[]; stock: StockRow[]; movements: Movement[]; sales: Sale[]; purchases: Purchase[]; finances: Finance[]; report: Report | null };
 
-const emptyData: WorkspaceData = { dashboard: null, products: [], warehouses: [], categories: [], partners: [], stock: [], movements: [], sales: [], purchases: [], finances: [], report: null };
+const emptyData: WorkspaceData = { dashboard: null, products: [], warehouses: [], categories: [], partners: [], employees: [], stock: [], movements: [], sales: [], purchases: [], finances: [], report: null };
 const currentMonthPeriod = () => {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -85,6 +86,7 @@ function LiveWorkspace() {
       const params = new URLSearchParams(reportPeriod);
       tasks.push(["report", apiRequest<Report>(`/reports?${params.toString()}`)]);
     }
+    if (role === "admin") tasks.push(["employees", apiRequest<Employee[]>("/auth/users")]);
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     if (sequence !== refreshSequence.current) return;
     if (results.some((result) => result.status === "rejected" && result.reason instanceof ApiError && result.reason.status === 401)) {
@@ -165,7 +167,7 @@ function LiveWorkspace() {
         {page === "finance" && <FinancePage finances={data.finances} onAdd={() => setModal({ type: "expense" })} />}
         {page === "reports" && <ReportsPage report={data.report} period={reportDraft} loading={loading} onPeriodChange={setReportDraft} onApply={() => { if (reportDraft.from > reportDraft.to) { setError("Начало периода не может быть позже его окончания"); return; } setError(""); setReportPeriod(reportDraft); }} />}
         {page === "partners" && <PartnersPage partners={data.partners} canEdit={true} canDelete={["admin", "director"].includes(session.user.role)} onAdd={() => setModal({ type: "partner" })} onEdit={(id) => setModal({ type: "partner", id })} onDelete={(id) => window.confirm("Удалить контрагента?") && void run(() => apiRequest(`/partners/${id}`, { method: "DELETE" }), "Контрагент удалён")} />}
-        {page === "employees" && <EmployeesPage onAdd={() => setModal({ type: "employee" })} />}
+        {page === "employees" && <EmployeesPage employees={data.employees} onAdd={() => setModal({ type: "employee" })} />}
       </div>
     </main>
     {modal && <WorkspaceModal key={`${modal.type}-${modal.id ?? "new"}`} type={modal.type} id={modal.id} data={data} onClose={() => setModal(null)} onSubmit={run} />}
@@ -246,7 +248,9 @@ function PartnersPage({ partners, canEdit, canDelete, onAdd, onEdit, onDelete }:
   return <section className="panel table-panel"><div className="table-toolbar"><span className="live-count">{partners.length} клиентов и поставщиков</span><button className="primary" onClick={onAdd}><Plus size={16} /> Добавить контрагента</button></div><div className="table-scroll"><table><thead><tr><th>Название</th><th>Тип</th><th>ИНН</th><th>Телефон</th><th>Email</th>{(canEdit || canDelete) && <th>Действие</th>}</tr></thead><tbody>{partners.map((partner) => <tr key={partner.id}><td><strong>{partner.name}</strong></td><td>{partner.type === "client" ? "Клиент" : "Поставщик"}</td><td>{partner.inn || "—"}</td><td>{partner.phone || "—"}</td><td>{partner.email || "—"}</td>{(canEdit || canDelete) && <td><RowActions onEdit={canEdit ? () => onEdit(partner.id) : undefined} onDelete={canDelete ? () => onDelete(partner.id) : undefined} /></td>}</tr>)}</tbody></table>{partners.length === 0 && <EmptyState title="Контрагентов пока нет" />}</div></section>;
 }
 
-function EmployeesPage({ onAdd }: { onAdd: () => void }) { return <section className="panel live-explainer"><Users size={24} /><h2>Учётные записи команды</h2><p>Администратор может создавать сотрудников и назначать им роль. Публичной регистрации нет.</p><button className="primary" onClick={onAdd}><Plus size={16} /> Создать сотрудника</button></section>; }
+function EmployeesPage({ employees, onAdd }: { employees: Employee[]; onAdd: () => void }) {
+  return <section className="panel table-panel"><div className="table-toolbar"><div><strong>Сотрудники</strong><p className="live-count">{employees.length} учётных записей</p></div><button className="primary" onClick={onAdd}><Plus size={16} /> Создать сотрудника</button></div><div className="table-scroll"><table><thead><tr><th>Имя</th><th>Email</th><th>Роль</th><th>Состояние</th><th>Создана</th></tr></thead><tbody>{employees.map((employee) => <tr key={employee.id}><td><strong>{employee.name}</strong></td><td>{employee.email}</td><td>{roleNames[employee.role]}</td><td><Status tone={employee.active ? "green" : "gray"}>{employee.active ? "Активна" : "Отключена"}</Status></td><td>{dates(employee.createdAt)}</td></tr>)}</tbody></table>{employees.length === 0 && <EmptyState title="Сотрудников пока нет" />}</div></section>;
+}
 function EmptyState({ title }: { title: string }) { return <div className="live-empty"><Package size={20} /><span>{title}</span></div>; }
 
 function WorkspaceModal({ type, id, data, onClose, onSubmit }: { type: string; id?: number; data: WorkspaceData; onClose: () => void; onSubmit: (action: () => Promise<unknown>, message: string) => Promise<void> }) {

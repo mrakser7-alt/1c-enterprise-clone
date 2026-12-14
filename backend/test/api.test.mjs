@@ -64,7 +64,14 @@ test("ERP API authentication, stock documents, payments, roles and error respons
 
   const adminLogin = await login("admin@example.invalid", "test-admin-password");
   assert.equal(adminLogin.response.status, 200);
+  assert.equal((await login("ADMIN@EXAMPLE.INVALID", "test-admin-password")).response.status, 200,
+    "SQLite login must treat email casing consistently");
   const adminToken = adminLogin.data.token;
+  const usersResponse = await call("/auth/users", { token: adminToken });
+  assert.equal(usersResponse.status, 200);
+  const listedUsers = await usersResponse.json();
+  assert.equal(listedUsers[0].email, "admin@example.invalid");
+  assert.equal("passwordHash" in listedUsers[0], false, "user listing must never expose password hashes");
   assert.equal((await call("/unknown-route", { token: adminToken })).status, 404);
   assert.equal((await call("/categories", { method: "POST", token: adminToken, rawBody: "{" })).status, 400);
   assert.equal((await call("/categories", { method: "POST", token: adminToken, rawBody: "x".repeat(1_100_000) })).status, 413);
@@ -224,6 +231,8 @@ test("ERP API authentication, stock documents, payments, roles and error respons
   assert.equal(accountantCreated.status, 201);
   const accountantLogin = await login("read-only@example.invalid", "read-only-test-password");
   assert.equal(accountantLogin.response.status, 200);
+  assert.equal((await call("/auth/users", { token: accountantLogin.data.token })).status, 403,
+    "only administrators may list user accounts");
   assert.equal((await call("/products", { token: accountantLogin.data.token })).status, 200);
   assert.equal((await call("/warehouses", { token: accountantLogin.data.token })).status, 200,
     "accountants need the warehouse directory to create purchases");

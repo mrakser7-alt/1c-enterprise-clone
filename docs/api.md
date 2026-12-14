@@ -41,9 +41,10 @@ Authorization: Bearer <token>
 | `GET /health` | Публичный | — | `{ status, service, database }`; при недоступности БД — `503` |
 | `POST /auth/login` | Публичный | `{ email, password }` | `{ token, user: { id, name, email, role } }` |
 | `GET /auth/me` | Любой авторизованный | — | `{ userId, email, role }` из JWT |
+| `GET /auth/users` | `admin` | — | Список учётных записей без паролей и хешей |
 | `POST /auth/users` | `admin` | `{ email, name, password, role }` | `201`; возвращает `{ id, email, name, role }` |
 
-Для `POST /auth/users`: email должен быть корректным (до 254 символов), имя — 2–100 символов, пароль — 12–200 символов, роль — одно из пяти значений выше. Повторный email возвращает `409`.
+Список `GET /auth/users` содержит `id`, `email`, `name`, `role`, `active`, `createdAt`; пароль и его хеш не возвращаются. Для `POST /auth/users`: email должен быть корректным (до 254 символов), имя — 2–100 символов, пароль — 12–200 символов, роль — одно из пяти значений выше. Email при входе сравнивается без учёта регистра. Повторный email возвращает `409`.
 
 ### Справочники
 
