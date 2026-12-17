@@ -6,3 +6,5 @@ header_pages:
   - api.md
   - er-diagram.md
   - demo.md
+  - setup.md
+  - requirements.md

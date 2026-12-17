@@ -10,13 +10,14 @@ export default defineConfig(({ mode }) => ({
       output: {
         manualChunks: {
           "vendor-charts": ["recharts"],
-          "vendor-icons": ["lucide-react"]
-        }
-      }
-    }
+          "vendor-icons": ["lucide-react"],
+        },
+      },
+    },
   },
   server: {
+    host: process.env.WEB_HOST ?? "127.0.0.1",
     port: 5173,
-    proxy: { "/api": "http://localhost:4000" }
-  }
+    proxy: { "/api": "http://127.0.0.1:4000" },
+  },
 }));

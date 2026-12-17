@@ -4,7 +4,7 @@ title: ER-диаграмма
 
 # ER-диаграмма базы данных
 
-Схема соответствует `backend/prisma/schema.prisma` и PostgreSQL-миграции. `*` — много записей; `0..1` — необязательная связь.
+Модель собрана по [схеме Prisma](../backend/prisma/schema.prisma) и [миграциям PostgreSQL](../backend/prisma/migrations). Диаграмма отображается [в репозитории на GitHub](https://github.com/mrakser7-alt/1c-enterprise-clone/blob/main/docs/er-diagram.md). Сплошные линии соответствуют внешним ключам, пунктирные показывают связи по текстовому полю.
 
 ```mermaid
 erDiagram
@@ -13,6 +13,7 @@ erDiagram
     string email UK
     string name
     string password_hash
+    int auth_version
     enum role
     boolean active
     datetime created_at
@@ -56,12 +57,14 @@ erDiagram
   SALE {
     int id PK
     string number UK
+    int revision
     int client_id FK
     int warehouse_id FK
     string status
     float total
     float paid_amount
     datetime created_at
+    datetime completed_at
   }
   SALE_ITEM {
     int id PK
@@ -82,6 +85,7 @@ erDiagram
   PURCHASE {
     int id PK
     string number UK
+    int revision
     int supplier_id FK
     int warehouse_id FK
     string status
@@ -103,6 +107,7 @@ erDiagram
     int warehouse_id FK
     int quantity
     string document
+    string reason
     datetime created_at
   }
   STOCK_TRANSFER {
@@ -144,6 +149,7 @@ erDiagram
     datetime created_at
   }
 
+  CATEGORY o|..o{ PRODUCT : category_name
   PRODUCT ||--o{ STOCK : balances
   WAREHOUSE ||--o{ STOCK : stores
   PARTNER o|--o{ SALE : client
@@ -151,6 +157,7 @@ erDiagram
   SALE ||--|{ SALE_ITEM : contains
   PRODUCT ||--o{ SALE_ITEM : sold
   SALE ||--o{ SALE_PAYMENT : paid_by
+  SALE o|..o{ FINANCE_OPERATION : document_number
   PARTNER ||--o{ PURCHASE : supplier
   WAREHOUSE ||--o{ PURCHASE : receives
   PURCHASE ||--|{ PURCHASE_ITEM : contains
@@ -166,10 +173,13 @@ erDiagram
   PRODUCT ||--o{ INVENTORY_COUNT_ITEM : counted
 ```
 
-## Замечания о связях
+## Как читать схему
 
-- `Product.category` хранит имя категории строкой. API проверяет, что категория создана, но PostgreSQL не задаёт для этого поля внешний ключ.
-- `Partner` хранит клиентов и поставщиков вместе; тип проверяется API при создании продажи/закупки. Связи `Sale.clientId` и `Purchase.supplierId` ссылаются на `Partner.id`.
-- `FinanceOperation.document` — текстовая ссылка на номер документа, не внешний ключ. Приём оплаты продажи создаёт связанную по номеру финансовую операцию.
-- Строки `Stock` имеют составной первичный ключ `(product_id, warehouse_id)`. Количество не может быть отрицательным по бизнес-правилам API.
-- Удаление связанных записей ограничено внешними ключами; товар исключается из каталога через `active = false`.
+- `Product.category` хранит имя категории. При создании и изменении товара API проверяет справочник, при переименовании категории обновляет карточки. Товар без остатка и незавершённых заказов можно архивировать через поле `active`. Прошлые документы сохраняются.
+- В `Partner` находятся и клиенты, и поставщики. Тип контрагента проверяется при записи документа. Для новой продажи обязателен клиент. В старых записях поле `client_id` может быть пустым.
+- Пара `(product_id, warehouse_id)` определяет запись в `Stock`. Она показывает фактическое количество сейчас. `Movement` хранит изменение со знаком. По номеру `document` можно найти документ-основание. При списании в журнале дополнительно сохраняется `reason`.
+- При проведении продажи заполняется `completed_at`, при поступлении — `received_at`. Черновики не влияют на остатки. Поле `revision` защищает от перезаписи чужих изменений.
+- У одной продажи может быть несколько строк `SalePayment`. Каждая оплата создаёт поступление в `FinanceOperation`. Они связаны с продажей по номеру в `document`. Расходы вводятся отдельно.
+- Сотрудники хранятся в `User`. Поле `auth_version` меняется при обновлении роли или доступа. Сервер сверяет его с версией в JWT.
+
+В [SQLite](../backend/src/ledger/schema.ts) используются те же предметные таблицы. В браузере есть дополнительная таблица `browser_sessions` с отпечатком ключа, ссылкой на сотрудника, ролью и временем окончания сеанса. Для каждого локального предприятия в IndexedDB хранится своя база.

@@ -16,4 +16,12 @@ data
 *.db-*
 *.sqlite
 *.sqlite-*
+*.pulse
+*.csv
+*.dump
+*.pem
+*.backup
+*.sql.gz
+docs
+**/*.tsbuildinfo
 .DS_Store
