@@ -365,11 +365,11 @@ export function Dialogs({ ctx, dialog }: { ctx: Context; dialog: Dialog }) {
           </p>
           <a
             className="text-button"
-            href="https://github.com/mrakser7-alt/1c-enterprise-clone/blob/main/docs/demo.md"
+            href="https://github.com/mrakser7-alt/1c-enterprise-clone/blob/main/docs/setup.md"
             target="_blank"
             rel="noreferrer"
           >
-            Подробный пример работы <ArrowRight size={16} />
+            Установка и запуск <ArrowRight size={16} />
           </a>
         </div>
       </Popup>

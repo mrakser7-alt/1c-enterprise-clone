@@ -1,9 +1,9 @@
-const release = "409cc12afa082054";
+const release = "5681e653aa980d8d";
 const assets = [
-  "assets/accounts-D1AprCbH.js",
-  "assets/backup-D8qscVam.js",
-  "assets/commands-CZM3E9qG.js",
-  "assets/index-DTZTsUYx.js",
+  "assets/accounts-DWghpyQA.js",
+  "assets/backup-BpQRdmO3.js",
+  "assets/commands-CfitLHRT.js",
+  "assets/index-BHLJ9UJ7.js",
   "assets/index-meRbvK5F.css",
   "assets/manrope-cyrillic-wght-normal-DfGDO6bq.woff2",
   "assets/manrope-greek-wght-normal-DYTlBpHj.woff2",
@@ -14,7 +14,7 @@ const assets = [
   "assets/pulse-DRzYx43m.svg",
   "assets/sql-wasm-browser-Bu87Kycj.wasm",
   "assets/sql-wasm-browser-Coo6C6rJ.js",
-  "assets/storage-m85tqpS_.js",
+  "assets/storage-CSAdRM5A.js",
   "assets/vendor-charts-BW26eFzH.js",
   "assets/vendor-icons-Bx74lzlz.js"
 ];
